@@ -46,6 +46,11 @@ stores its resting orders in a FIFO queue with a cached total quantity.
 This is a single-process library, not an exchange service. There is no cancel or
 amend API, persistence, networking, or risk management.
 
+Known limitations:
+
+- Quantity totals are not checked for overflow: past `u64::MAX`, debug builds panic and release builds wrap.
+- Duplicate order ids are accepted, so `maker_id` may not identify a single order.
+
 ## Benchmarks
 
 ```bash

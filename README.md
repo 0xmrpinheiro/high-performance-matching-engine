@@ -70,6 +70,7 @@ end-to-end exchange latency, or a throughput guarantee.
 - [`src/order_book.rs`](src/order_book.rs) — submission and matching
 - [`src/skiplist/`](src/skiplist/) — ordered index of price levels
 - [`tests/integration_tests.rs`](tests/integration_tests.rs) — partial-fill and FIFO regressions
+- [`tests/model_tests.rs`](tests/model_tests.rs) — random orders compared, fill by fill, with a simple reference book
 - [`tests/property_tests.rs`](tests/property_tests.rs) — no crossed book, trade price ordering, and quantity conservation: `resting + 2 × executed = submitted`
 
 ## License

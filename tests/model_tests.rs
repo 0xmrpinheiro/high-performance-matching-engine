@@ -153,16 +153,26 @@ fn submit_and_compare(
 /// not influence matching.
 fn flow(
     prices: std::ops::RangeInclusive<u64>,
+    quantities: std::ops::RangeInclusive<u64>,
 ) -> impl Strategy<Value = Vec<(bool, u64, u64, u64)>> {
-    prop::collection::vec((any::<bool>(), prices, 1..=100u64, any::<u64>()), 1..400)
+    prop::collection::vec((any::<bool>(), prices, quantities, any::<u64>()), 1..400)
 }
 
-fn check(orders: Vec<(bool, u64, u64, u64)>, drain_sizes: Vec<u64>) -> Result<(), TestCaseError> {
+/// `ids` is how many different order ids are used before they repeat.
+fn check(
+    orders: Vec<(bool, u64, u64, u64)>,
+    drain_sizes: Vec<u64>,
+    ids: u64,
+) -> Result<(), TestCaseError> {
     let mut book = OrderBook::new();
     let mut reference = ReferenceBook::default();
-    let mut id = 0;
+    let mut count = 0;
+    let mut next_id = || {
+        count += 1;
+        count % ids + 1
+    };
     for (is_buy, price, qty, timestamp) in orders {
-        id += 1;
+        let id = next_id();
         let side = if is_buy { Side::Buy } else { Side::Sell };
         submit_and_compare(&mut book, &mut reference, (id, side, price, qty, timestamp))?;
     }
@@ -180,7 +190,7 @@ fn check(orders: Vec<(bool, u64, u64, u64)>, drain_sizes: Vec<u64>) -> Result<()
             if left == 0 {
                 break;
             }
-            id += 1;
+            let id = next_id();
             let qty = sizes.next().unwrap().min(left);
             submit_and_compare(&mut book, &mut reference, (id, taker, limit, qty, id))?;
         }
@@ -193,18 +203,39 @@ proptest! {
     /// Few price levels: long queues and many partial fills.
     #[test]
     fn prop_matches_reference_narrow_band(
-        orders in flow(95..=105),
+        orders in flow(95..=105, 0..=100),
         drain_sizes in prop::collection::vec(1..=150u64, 1..20),
     ) {
-        check(orders, drain_sizes)?;
+        check(orders, drain_sizes, u64::MAX)?;
     }
 
     /// Many price levels: short queues and frequent level changes.
     #[test]
     fn prop_matches_reference_wide_band(
-        orders in flow(1..=5000),
+        orders in flow(1..=5000, 0..=100),
         drain_sizes in prop::collection::vec(1..=150u64, 1..20),
     ) {
-        check(orders, drain_sizes)?;
+        check(orders, drain_sizes, u64::MAX)?;
+    }
+    /// Prices and quantities as large as real scaled ones, and repeated ids.
+    #[test]
+    fn prop_matches_reference_large_numbers(
+        orders in flow(1..=1 << 45, 0..=1 << 50),
+        drain_sizes in prop::collection::vec(1 << 45..=1u64 << 50, 1..20),
+    ) {
+        check(orders, drain_sizes, 7)?;
+    }
+}
+
+/// Queues and level counts that random flow rarely reaches.
+#[test]
+fn deep_book_matches_reference() {
+    for taker_buys in [true, false] {
+        let rest = !taker_buys;
+        let queue = (0..300).map(|i| (rest, 1000, i % 7 + 1, i));
+        let levels = (0..700).map(|i| (rest, 1001 + i * 37 % 700, 5, i));
+        let sweep = [(taker_buys, if taker_buys { 1500 } else { 1200 }, 2500, 0)];
+        let orders = queue.chain(levels).chain(sweep).collect();
+        check(orders, vec![3, 1, 40], u64::MAX).unwrap();
     }
 }

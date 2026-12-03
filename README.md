@@ -36,7 +36,7 @@ Remaining book quantity: 65
   and `Qty::new` accept already-scaled integers.
 - `"65000.25".parse::<Price>()` is exact and accepts up to 8 digits after the point.
   `from_f64` rounds and returns `None` for NaN, infinities, negatives, positive values
-  that round to zero, and values above about 90 million. `Qty` has the same methods.
+  that round to zero, and values from 33,554,432 up, where a float is not exact enough. `Qty` has the same methods.
 
 Each side uses a deterministic skip list for price levels. Reading the best price
 uses the first node; a full sweep may consume many resting orders and remove
@@ -48,7 +48,8 @@ amend API, persistence, networking, or risk management.
 
 Known limitations:
 
-- Quantity totals are not checked for overflow: past `u64::MAX`, debug builds panic and release builds wrap.
+- Quantity totals are not checked for overflow: past `u64::MAX`, debug builds panic
+  and release builds report a wrong total.
 - Duplicate order ids are accepted, so `maker_id` may not identify a single order.
 
 ## Benchmarks

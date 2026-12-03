@@ -14,8 +14,8 @@ impl Qty {
     /// Converts a float, rounding to the nearest `1 / 10^8`.
     ///
     /// Returns `None` for NaN, infinities, negative values, positive values that
-    /// would round to zero, and values above `2^53 / 10^8` (about 90 million),
-    /// where a float cannot hold every step. Zero itself is accepted.
+    /// would round to zero, and values from `2^25` (about 33.5 million) up, where
+    /// a float is too coarse to give the exact step. Zero itself is accepted.
     ///
     /// For an exact conversion, or larger values, parse a string instead.
     pub fn from_f64(value: f64) -> Option<Self> {

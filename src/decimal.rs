@@ -8,8 +8,9 @@ use crate::Price;
 
 const FRACTION_DIGITS: usize = 8;
 
-/// Largest scaled value for which an `f64` can still hold every integer (2^53).
-const MAX_SCALED_F64: f64 = 9_007_199_254_740_992.0;
+/// Below this value (2^25) neighbouring floats are closer than half a step, so the
+/// rounded result is always the step that was meant. From here on it can be off by one.
+const F64_LIMIT: f64 = 33_554_432.0;
 
 /// The text is not a plain decimal number that fits exactly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,11 +28,12 @@ impl fmt::Display for ParseDecimalError {
 impl Error for ParseDecimalError {}
 
 pub(crate) fn scaled_from_f64(value: f64) -> Option<u64> {
-    if !value.is_finite() || value < 0.0 {
+    // Also false for NaN.
+    if !(0.0..F64_LIMIT).contains(&value) {
         return None;
     }
     let scaled = (value * Price::SCALE as f64).round();
-    if scaled > MAX_SCALED_F64 || (scaled == 0.0 && value > 0.0) {
+    if scaled == 0.0 && value > 0.0 {
         return None;
     }
     Some(scaled as u64)
@@ -94,9 +96,22 @@ mod tests {
     fn f64_accepts_zero_and_the_documented_maximum() {
         assert_eq!(scaled_from_f64(0.0), Some(0));
         assert_eq!(scaled_from_f64(-0.0), Some(0));
-        assert_eq!(scaled_from_f64(90_071_992.0), Some(9_007_199_200_000_000));
-        assert_eq!(scaled_from_f64(90_071_993.0), None);
+        let last = f64::from_bits(F64_LIMIT.to_bits() - 1);
+        assert_eq!(scaled_from_f64(last), Some(3_355_443_200_000_000));
+        assert_eq!(scaled_from_f64(F64_LIMIT), None);
+        assert_eq!(scaled_from_f64(45_035_996.273_704_92), None);
         assert_eq!(scaled_from_f64(184_467_440_737.0), None);
+    }
+
+    #[test]
+    fn f64_returns_every_step_that_was_written_below_the_limit() {
+        let limit = 3_355_443_200_000_000;
+        // The last steps before the limit, then a spread over the whole range.
+        let steps = (limit - 20_000..limit).chain((0..limit).step_by(16_777_259 * 10));
+        for scaled in steps {
+            let value = scaled as f64 / Price::SCALE as f64;
+            assert_eq!(scaled_from_f64(value), Some(scaled), "{value}");
+        }
     }
 
     #[test]

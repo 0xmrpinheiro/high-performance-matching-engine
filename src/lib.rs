@@ -1,3 +1,4 @@
+mod decimal;
 pub mod limit_level;
 pub mod match_result;
 pub mod order;
@@ -8,6 +9,7 @@ pub mod side;
 pub mod skiplist;
 pub mod trade;
 
+pub use decimal::ParseDecimalError;
 pub use limit_level::LimitLevel;
 pub use match_result::MatchResult;
 pub use order::Order;

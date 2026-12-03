@@ -34,6 +34,9 @@ Remaining book quantity: 65
   order retains its position until its remaining quantity is filled.
 - Prices and quantities use fixed-point integers scaled by `10^8`. `Price::new`
   and `Qty::new` accept already-scaled integers.
+- `"65000.25".parse::<Price>()` is exact and accepts up to 8 digits after the point.
+  `from_f64` rounds and returns `None` for NaN, infinities, negatives, positive values
+  that round to zero, and values above about 90 million. `Qty` has the same methods.
 
 Each side uses a deterministic skip list for price levels. Reading the best price
 uses the first node; a full sweep may consume many resting orders and remove

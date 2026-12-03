@@ -68,6 +68,21 @@ fn integration_mixed_flow() {
 }
 
 #[test]
+fn integration_invalid_float_prices_never_reach_the_book() {
+    let mut book = OrderBook::new();
+    book.submit(make_order(1, Side::Buy, Price::SCALE, 1, 1));
+
+    for value in [f64::NAN, -5.0, f64::NEG_INFINITY, 1e-9] {
+        // Before from_f64 could fail, each of these became a sell at price 0.
+        if let Some(price) = Price::from_f64(value) {
+            let result = book.submit(make_order(2, Side::Sell, price.inner(), 1, 2));
+            panic!("sell at {value} gave {:?}", result.trades);
+        }
+    }
+    assert_eq!(book.best_bid_price(), Some(Price::SCALE));
+}
+
+#[test]
 fn integration_partial_fill_preserves_fifo_on_both_sides() {
     for (maker_side, taker_side) in [(Side::Sell, Side::Buy), (Side::Buy, Side::Sell)] {
         let mut book = OrderBook::new();

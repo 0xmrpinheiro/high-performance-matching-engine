@@ -1,3 +1,8 @@
+//! Ordered index of price levels used by [`OrderBook`](crate::OrderBook).
+//!
+//! This is an internal building block. It hands out raw node pointers, so most
+//! callers should use [`OrderBook`](crate::OrderBook) instead.
+
 pub mod comparator;
 pub mod node;
 
@@ -9,6 +14,10 @@ use crate::price::Price;
 use crate::skiplist::comparator::Comparator;
 use crate::skiplist::node::Node;
 
+/// A deterministic skip list of price levels, sorted best price first by `C`.
+///
+/// Node pointers returned by [`find`](Self::find) and [`front`](Self::front)
+/// are valid only until that price is removed or the list is dropped.
 pub struct SkipList<C: Comparator> {
     max_level: usize,
     current_level: usize,
@@ -19,6 +28,7 @@ pub struct SkipList<C: Comparator> {
 
 #[allow(clippy::needless_range_loop)]
 impl<C: Comparator> SkipList<C> {
+    /// Creates an empty list whose nodes have at most `max_level + 1` links.
     pub fn new(max_level: usize) -> Self {
         let head = Box::into_raw(Box::new(Node::new(
             max_level,
@@ -34,6 +44,7 @@ impl<C: Comparator> SkipList<C> {
         }
     }
 
+    /// Inserts a level at `price`. If the price is already present, its level is replaced.
     pub fn insert(&mut self, price: Price, limit_level: LimitLevel) {
         let level = self.random_level();
         let update = &mut vec![ptr::null_mut(); self.max_level + 1];
@@ -74,6 +85,7 @@ impl<C: Comparator> SkipList<C> {
         }
     }
 
+    /// Removes the level at `price` and returns it, or `None` if absent.
     pub fn remove(&mut self, price: Price) -> Option<LimitLevel> {
         let update = &mut vec![ptr::null_mut(); self.max_level + 1];
         let mut current = self.head;
@@ -111,6 +123,7 @@ impl<C: Comparator> SkipList<C> {
         }
     }
 
+    /// Returns a pointer to the node at `price`, or `None` if absent.
     pub fn find(&self, price: Price) -> Option<*mut Node> {
         let mut current = self.head;
 
@@ -132,6 +145,7 @@ impl<C: Comparator> SkipList<C> {
         }
     }
 
+    /// Returns a pointer to the node with the best price, or `None` if empty.
     pub fn front(&self) -> Option<*mut Node> {
         if self.head.is_null() {
             return None;
@@ -144,16 +158,19 @@ impl<C: Comparator> SkipList<C> {
         }
     }
 
+    /// Removes and returns the level with the best price.
     pub fn pop_front(&mut self) -> Option<LimitLevel> {
         let node_ptr = self.front()?;
         let price = unsafe { (*node_ptr).price };
         self.remove(price)
     }
 
+    /// Returns `true` if the list has no levels.
     pub fn is_empty(&self) -> bool {
         self.front().is_none()
     }
 
+    /// Counts the levels. This walks the whole list.
     pub fn len(&self) -> usize {
         let mut count = 0;
         let mut current = unsafe { (&(*self.head).forward)[0] };
@@ -164,6 +181,7 @@ impl<C: Comparator> SkipList<C> {
         count
     }
 
+    /// Sums the quantity of all levels. This walks the whole list.
     pub fn total_qty(&self) -> u64 {
         let mut total = 0u64;
         let mut current = unsafe { (&(*self.head).forward)[0] };

@@ -6,7 +6,18 @@ rust-version = "1.85"
 description = "In-memory Rust limit order book with price-time priority and partial fills"
 license = "MIT"
 repository = "https://github.com/0xmrpinheiro/high-performance-matching-engine"
-keywords = ["order-book", "matching-engine", "limit-orders"]
+readme = "README.md"
+keywords = ["order-book", "matching-engine", "limit-orders", "trading", "fixed-point"]
+categories = ["finance", "data-structures"]
+include = [
+    "/src/**/*.rs",
+    "/examples/**/*.rs",
+    "/tests/*.rs",
+    "/benches/*.rs",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE",
+]
 
 [dependencies]
 

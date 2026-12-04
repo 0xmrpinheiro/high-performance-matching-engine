@@ -4,9 +4,17 @@ An in-memory Rust limit order book with **price-time priority** and partial fill
 Run the demo to see two orders at the same price and verify that the first order
 keeps its place after a partial fill. The library has no runtime dependencies.
 
+## Supported
+
+Linux, macOS and Windows, with Rust 1.85.1 or newer. CI tests Rust 1.85.1 and
+the latest stable Rust on all three. The library has no runtime dependencies.
+
 ## Quick start
 
-With Rust 1.85 or newer and a working Rust linker toolchain:
+You need git and Rust 1.85.1 or newer with a working linker
+(install Rust with [rustup](https://rustup.rs/)).
+
+These commands are the same in a macOS or Linux shell and in Windows PowerShell:
 
 ```bash
 git clone https://github.com/0xmrpinheiro/high-performance-matching-engine.git
@@ -43,8 +51,75 @@ uses the first node; a full sweep may consume many resting orders and remove
 multiple levels, so matching is **not** a constant-time operation. Each level
 stores its resting orders in a FIFO queue with a cached total quantity.
 
-This is a single-process library, not an exchange service. There is no cancel or
-amend API, persistence, networking, or risk management.
+## Use it in your project
+
+The crate is not on crates.io. Add it as a git dependency in your `Cargo.toml`:
+
+```toml
+[dependencies]
+high-performance-matching-engine = { git = "https://github.com/0xmrpinheiro/high-performance-matching-engine" }
+```
+
+Then, in `src/main.rs`:
+
+```rust
+use high_performance_matching_engine::{Order, OrderBook, Side};
+
+fn main() {
+    let mut book = OrderBook::new();
+
+    // Sell 2 units at 100.50. Nothing to match, so it rests in the book.
+    book.submit(Order {
+        id: 1,
+        side: Side::Sell,
+        price: "100.50".parse().unwrap(),
+        qty: "2".parse().unwrap(),
+        timestamp: 1,
+    });
+
+    // Buy 1.5 units at up to 101. It trades with order 1 at 100.50.
+    let result = book.submit(Order {
+        id: 2,
+        side: Side::Buy,
+        price: "101".parse().unwrap(),
+        qty: "1.5".parse().unwrap(),
+        timestamp: 2,
+    });
+
+    for trade in &result.trades {
+        println!(
+            "trade: {} @ {} (maker #{}, taker #{})",
+            trade.qty.to_f64(),
+            trade.price.to_f64(),
+            trade.maker_id,
+            trade.taker_id
+        );
+    }
+    println!("order 2 still resting: {}", result.resting.is_some());
+}
+```
+
+`cargo run` prints:
+
+```text
+trade: 1.5 @ 100.5 (maker #1, taker #2)
+order 2 still resting: false
+```
+
+To build the API docs, run `cargo doc --open`.
+
+## What this is and is not
+
+It is:
+
+- A small library that keeps one order book in memory and matches limit orders.
+- Tested against a simple reference book with random orders.
+
+It is not:
+
+- A production exchange. There is no networking, persistence, or risk checks.
+- A full order book API. There is no cancel, amend or market-depth API yet.
+- Thread-safe. Use one book from one thread.
 
 Known limitations:
 

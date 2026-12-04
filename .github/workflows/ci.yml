@@ -4,36 +4,128 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    # Every Monday, to catch new Rust releases and new advisories.
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  test:
-    strategy:
-      matrix:
-        include:
-          - os: ubuntu-latest
-            rust: '1.85.1'
-          - os: windows-latest
-            rust: stable
-    runs-on: ${{ matrix.os }}
+  lint:
+    name: fmt, clippy and docs
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - name: Check formatting
+        run: cargo +stable fmt --all -- --check
+      - name: Clippy
+        run: cargo +stable clippy --locked --all-targets -- -D warnings
+      - name: Build docs with warnings as errors
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo +stable doc --locked --no-deps
+
+  test:
+    name: test (${{ matrix.os }}, Rust ${{ matrix.rust }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        rust: ['1.85.1', stable]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install Rust
         run: rustup toolchain install ${{ matrix.rust }} --profile minimal
-      - name: Check formatting and lints
-        if: matrix.rust == 'stable'
-        run: |
-          rustup component add rustfmt clippy --toolchain stable
-          cargo +stable fmt --all -- --check
-          cargo +stable clippy --locked --all-targets -- -D warnings
-      - name: Test library and examples
+      - name: Test library, integration tests and examples
         run: cargo +${{ matrix.rust }} test --locked --lib --tests --examples
+      - name: Doc tests (including the README example)
+        run: cargo +${{ matrix.rust }} test --locked --doc
       - name: Run the partial-fill demo
         run: cargo +${{ matrix.rust }} run --locked --example partial_fill_demo
       - name: Compile the benchmark
         run: cargo +${{ matrix.rust }} bench --locked --bench matching_bench --no-run
+      - name: Check the package builds
+        run: cargo +${{ matrix.rust }} package --locked
+
+  quickstart:
+    name: quickstart (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      # Stands in for the README's `git clone` so pull requests test their own code.
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          path: high-performance-matching-engine
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      # README quick start, one command per step. Default shell: bash, or PowerShell on Windows.
+      - name: cargo run --locked --example partial_fill_demo
+        working-directory: high-performance-matching-engine
+        run: cargo run --locked --example partial_fill_demo
+      - name: cargo test --locked
+        working-directory: high-performance-matching-engine
+        run: cargo test --locked
+      # README "Use it in your project", with a path dependency on this checkout.
+      - name: Build the README example in a new project
+        shell: bash
+        run: |
+          cargo new --vcs none my-app
+          cd my-app
+          cargo add high-performance-matching-engine --path ../high-performance-matching-engine
+          readme=../high-performance-matching-engine/README.md
+          awk '/^```rust/{f=1;next} /^```/{if(f){exit}} f' "$readme" > src/main.rs
+          awk '/^`cargo run` prints:/{p=1} p&&/^```text/{f=1;next} f&&/^```/{exit} f' "$readme" | tr -d '\r' > expected.txt
+          cargo run | tr -d '\r' > actual.txt
+          cat actual.txt
+          test -s expected.txt
+          diff expected.txt actual.txt
+
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+      - name: Check Cargo.lock for known advisories
+        run: cargo audit
+
+  all-checks-passed:
+    name: all checks passed
+    if: always()
+    needs: [lint, test, quickstart, audit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail if any job did not succeed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != "success" ]; then
+              exit 1
+            fi
+          done

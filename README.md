@@ -119,7 +119,8 @@ It is not:
 
 - A production exchange. There is no networking, persistence, or risk checks.
 - A full order book API. There is no cancel, amend or market-depth API yet.
-- Thread-safe. Use one book from one thread.
+- Thread-safe. An `OrderBook` cannot be sent to another thread; use it from the
+  thread that made it.
 
 Known limitations:
 

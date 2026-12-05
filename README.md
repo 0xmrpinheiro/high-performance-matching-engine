@@ -170,6 +170,14 @@ the experiment's rule asks for, so the `BTreeMap` was kept.
 No other order book was measured, so these numbers do not show that this
 crate is faster than others.
 
+## Roadmap
+
+Planned work is tracked as issues in the
+[v0.2.0 milestone](https://github.com/0xmrpinheiro/high-performance-matching-engine/milestone/1):
+publishing to crates.io, optional self-trade prevention, an atomic amend,
+constant-time cancel within a level, and firmer benchmark numbers.
+To suggest something else, [open an issue](https://github.com/0xmrpinheiro/high-performance-matching-engine/issues/new).
+
 ## Tests and source
 
 - [`src/order_book.rs`](src/order_book.rs) — submission, matching, cancel, reduce and the read methods

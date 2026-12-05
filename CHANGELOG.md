@@ -13,6 +13,8 @@ No version has been released yet.
   to zero, and values from 33,554,432 up. Before, NaN and negative values became 0, so a sell
   with such a price traded at any price, and infinities became `u64::MAX`.
 - **Breaking:** the minimum supported Rust version is now 1.85.1 (it was 1.75).
+- The crate is licensed under MIT or Apache-2.0, at your option. Before, it was MIT
+  only.
 - The benchmark builds a fresh book outside the timed section and times one
   `submit()` that sweeps the whole other side. README numbers are ranges from
   three runs.
@@ -27,7 +29,7 @@ No version has been released yet.
   prices, the level counts and the total quantity.
 - Regression tests for first-in-first-out order after partial fills on both sides.
 - API documentation for every public item, with examples that run as doc tests.
-- The MIT `LICENSE` file.
+- The license files `LICENSE-MIT` and `LICENSE-APACHE`.
 - Crate metadata: a corrected repository URL and description, plus readme,
   keywords and categories. The package leaves out CI and editor files.
 - A doc test that shows `OrderBook` cannot be sent to another thread.

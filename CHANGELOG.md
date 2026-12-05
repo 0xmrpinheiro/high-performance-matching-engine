@@ -5,6 +5,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## 0.1.1 - 2026-12-05
+
+The first release on crates.io. The library code is the same as in 0.1.0.
+
+### Changed
+
+- The README says to add the crate with `cargo add` from crates.io instead of as a
+  git dependency, links to the API docs on docs.rs, and shows crates.io, docs.rs
+  and CI badges.
+
 ## 0.1.0 - 2026-12-05
 
 The first release. It is not published on crates.io.

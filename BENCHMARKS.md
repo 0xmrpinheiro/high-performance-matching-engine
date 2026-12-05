@@ -46,7 +46,7 @@ started with a hand-written skip list that uses `unsafe` code. This experiment
 asks whether the skip list earns that `unsafe` code, or whether a standard
 `BTreeMap` or a sorted `Vec` should replace it.
 
-### Rule, fixed before any number was measured
+### Rule, fixed before the experiment ran (only a 1-round smoke run came first)
 
 The skip list stays only if it wins clearly on mixed flow. "Clearly" means: on
 both mixed-flow workloads (about 200 and about 2,000 live levels), its middle
@@ -131,7 +131,8 @@ the mixed flow, orders that cross the spread empty some levels near the
 middle: at the end, about 138, 1,405 and 18,709 levels hold orders.
 
 The deciding rows in all three runs (middle round median; "x slower" is that
-index's time divided by the fastest index's time):
+index's time divided by the fastest index's time). Only run 2's full output is
+kept below; runs 1 and 3 are recorded as these ratios only.
 
 | Run | CPU use during run (average) | Mixed, 200 levels | Mixed, 2,000 levels | Rule says |
 | --- | ---: | --- | --- | --- |
@@ -152,7 +153,7 @@ What this shows:
   2,000 levels), because each new level moves every level behind it.
 - On a quiet machine the ranges will be narrower. If a quiet re-run shows the
   sorted Vec clearly faster on both deciding workloads, the rule picks it
-  instead. Both are safe code, and swapping one for the other changes only
+  instead. Neither uses `unsafe` code, and swapping one for the other changes only
   `src/index.rs`.
 
 ### Run it again

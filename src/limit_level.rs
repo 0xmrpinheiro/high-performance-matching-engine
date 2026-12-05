@@ -5,11 +5,8 @@ use std::collections::VecDeque;
 use crate::{Order, Price, Qty};
 
 /// The resting orders at one price, oldest first, with their total quantity.
-///
-/// Public only so the level index trait can name it; not reachable from
-/// outside the crate.
 #[derive(Debug, Clone)]
-pub struct LimitLevel {
+pub(crate) struct LimitLevel {
     pub(crate) price: Price,
     pub(crate) orders: VecDeque<Order>,
     /// Sum of the open quantity of `orders`. A `u128` cannot overflow: it would

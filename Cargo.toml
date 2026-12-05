@@ -16,6 +16,8 @@ include = [
     "/benches/*.rs",
     "/README.md",
     "/CHANGELOG.md",
+    "/ARCHITECTURE.md",
+    "/BENCHMARKS.md",
     "/LICENSE-MIT",
     "/LICENSE-APACHE",
 ]

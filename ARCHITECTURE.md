@@ -20,7 +20,7 @@ Only the types are public. All modules are private (`src/lib.rs`).
 
 ## Data
 
-An `OrderBook` (`src/order_book.rs`) has five parts:
+An `OrderBook` (`src/order_book.rs`) has these parts:
 
 - `bids` and `asks`: one `Levels` each (`src/index.rs`). `Levels` is a
   `BTreeMap` from a sort key to a `LimitLevel`. The key is the price for asks

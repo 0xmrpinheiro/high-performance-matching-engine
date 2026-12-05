@@ -46,18 +46,20 @@ No version has been released yet.
 - Read methods: `best_bid`, `best_ask`, `depth(side, n)`, `level_count`,
   `side_qty`, `len` and `is_empty`, and the `Level` type.
 - `SubmitError` and `ReduceError`, `MatchResult::filled` and `Side::opposite`.
-  `Order`, `Trade` and `MatchResult` can be compared with `==`.
+  `Order`, `Trade` and `MatchResult` can be compared with `==`. `Trade` is
+  `Copy`, `Qty` has `Default`, and `TimeInForce` is `Hash` and
+  `#[non_exhaustive]`, so new order types can be added later without a
+  breaking change.
 - `BENCHMARKS.md` with the storage decision, and `ARCHITECTURE.md`.
-- Tests: the model test covers every order type, cancels, reduces, duplicate
-  ids and invalid orders; properties check that errors change nothing and that
+- Tests: a model test sends random orders to the order book and to a simple
+  reference book and compares every fill, the resting remainder, the best
+  prices, the level counts and the total quantity; it covers every order type,
+  cancels, reduces, duplicate ids and invalid orders. Properties check that errors change nothing and that
   quantity is conserved across trades, cancels and reduces; a test counts heap
   allocations in a 1,000-level sweep; a test moves the book to another thread.
 - `FromStr` for `Price` and `Qty`, so `"65000.25".parse::<Price>()` gives the
   exact value without going through a float. Signs, exponents, spaces and more
   than 8 digits after the point are errors (`ParseDecimalError`).
-- A model test that sends random orders to the order book and to a simple
-  reference book, and compares every fill, the resting remainder, the best
-  prices, the level counts and the total quantity.
 - Regression tests for first-in-first-out order after partial fills on both sides.
 - API documentation for every public item, with examples that run as doc tests.
 - The license files `LICENSE-MIT` and `LICENSE-APACHE`.
@@ -77,7 +79,4 @@ No version has been released yet.
 - A sweep no longer allocates once per removed price level.
 - A partially filled resting order now keeps its place at the front of its price
   level. Before, it moved to the back of the queue.
-- The skip list now builds upper links. Before, its generator started odd and
-  only advanced when even, so every node got height 0 and the list was a plain
-  linked list.
 - The unit tests compile again. Before, a test in `src/qty.rs` was not valid Rust.

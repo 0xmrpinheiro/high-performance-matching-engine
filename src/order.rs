@@ -82,6 +82,7 @@ pub struct MarketOrder {
 /// assert!(book.is_empty());
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum TimeInForce {
     /// Trade what it can, then rest the rest until it is filled or cancelled.
     GoodTillCancel,

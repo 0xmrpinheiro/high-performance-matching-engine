@@ -259,6 +259,7 @@ fn arg(args: &[String], name: &str, default: usize) -> usize {
         .and_then(|i| args.get(i + 1))
         .map(|v| v.parse().expect("a whole number"))
         .unwrap_or(default)
+        .max(1)
 }
 
 fn main() {

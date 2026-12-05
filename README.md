@@ -61,7 +61,7 @@ Each side keeps its price levels in a `BTreeMap`, and each level keeps its
 orders in a first-in, first-out queue with a cached total. Matching is **not** a
 constant-time operation: one order may fill many resting orders across many
 levels. Cancel, reduce and lookup scan the queue at the order's price. The
-crate has no `unsafe` code. [ARCHITECTURE.md](ARCHITECTURE.md) explains the
+library has no `unsafe` code. [ARCHITECTURE.md](ARCHITECTURE.md) explains the
 design.
 
 ## Use it in your project
@@ -164,6 +164,8 @@ with 200 to 2,000 price levels.
 
 The same file records why the book keeps its price levels in a `BTreeMap`:
 the original skip list was slower than a `BTreeMap` on every workload measured.
+A sorted `Vec` was faster than the `BTreeMap` on mixed flow, but not by the margin
+the experiment's rule asks for, so the `BTreeMap` was kept.
 
 No other order book was measured, so these numbers do not show that this
 crate is faster than others.

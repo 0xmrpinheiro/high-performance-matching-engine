@@ -1,7 +1,8 @@
 //! The ordered index of price levels for one side of the book.
 //!
-//! A `BTreeMap` won the storage experiment in `BENCHMARKS.md` against the
-//! original skip list and a sorted `Vec`.
+//! The storage experiment in `BENCHMARKS.md` picked a `BTreeMap` over the
+//! original skip list and a sorted `Vec`. The sorted `Vec` was faster on mixed
+//! flow, but not by the margin the experiment's rule asks for.
 
 use std::collections::BTreeMap;
 

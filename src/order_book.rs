@@ -640,7 +640,7 @@ impl OrderBook {
                 }
                 *total -= u128::from(fill.qty);
                 remaining -= fill.qty;
-                *next_trade_id += 1;
+                *next_trade_id = next_trade_id.wrapping_add(1);
                 result.trades.push(Trade {
                     trade_id: *next_trade_id,
                     maker_id: fill.maker_id,

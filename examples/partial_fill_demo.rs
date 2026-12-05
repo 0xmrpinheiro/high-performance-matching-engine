@@ -1,8 +1,8 @@
-use high_performance_matching_engine::order::Order;
-use high_performance_matching_engine::order_book::OrderBook;
-use high_performance_matching_engine::price::Price;
-use high_performance_matching_engine::qty::Qty;
-use high_performance_matching_engine::side::Side;
+use high_performance_matching_engine::Order;
+use high_performance_matching_engine::OrderBook;
+use high_performance_matching_engine::Price;
+use high_performance_matching_engine::Qty;
+use high_performance_matching_engine::Side;
 
 fn make_order(id: u64, side: Side, price: u64, qty: u64, timestamp: u64) -> Order {
     Order {
@@ -17,13 +17,17 @@ fn make_order(id: u64, side: Side, price: u64, qty: u64, timestamp: u64) -> Orde
 fn main() {
     let mut book = OrderBook::new();
 
-    book.submit(make_order(1, Side::Sell, 100, 100, 1));
-    book.submit(make_order(2, Side::Sell, 100, 80, 2));
+    book.submit(make_order(1, Side::Sell, 100, 100, 1))
+        .expect("valid order");
+    book.submit(make_order(2, Side::Sell, 100, 80, 2))
+        .expect("valid order");
     println!("Resting asks at 100: #1 (100 units), then #2 (80 units)");
 
     for (id, qty) in [(3, 40), (4, 75)] {
         println!("Buy #{id}: {qty} @ 100");
-        let result = book.submit(make_order(id, Side::Buy, 100, qty, id));
+        let result = book
+            .submit(make_order(id, Side::Buy, 100, qty, id))
+            .expect("valid order");
         for trade in result.trades {
             println!(
                 "  matched {} @ {} with maker #{}",
@@ -33,8 +37,7 @@ fn main() {
             );
         }
     }
-    println!(
-        "Remaining book quantity: {}",
-        Qty::new(book.total_book_qty()).to_f64()
-    );
+    // Quantity totals are u128 counts of 1 / 10^8 steps.
+    let remaining = book.side_qty(Side::Sell) as f64 / Price::SCALE as f64;
+    println!("Remaining book quantity: {remaining}");
 }

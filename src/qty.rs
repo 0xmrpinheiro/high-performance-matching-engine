@@ -17,7 +17,7 @@ use crate::Price;
 /// assert_eq!(qty.to_f64(), 1.5);
 /// assert!("1.".parse::<Qty>().is_err());
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Qty(u64);
 
 impl Qty {

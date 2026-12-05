@@ -1,9 +1,17 @@
 //! An in-memory limit order book with price-time priority and partial fills.
 //!
-//! Submit limit orders to an [`OrderBook`]. Each call to [`OrderBook::submit`]
-//! matches the order against the other side of the book and returns a
-//! [`MatchResult`]: the trades it made and the part of the order that now rests
-//! in the book, if any.
+//! An [`OrderBook`] holds the resting orders of one instrument.
+//!
+//! - Submit orders with [`OrderBook::submit`] (a limit order that rests until
+//!   filled or cancelled), [`OrderBook::submit_with`] and a [`TimeInForce`]
+//!   (immediate-or-cancel, fill-or-kill or post-only), or
+//!   [`OrderBook::submit_market`]. Each returns a [`MatchResult`]: the trades,
+//!   the part that now rests, and the part that was cancelled. Invalid orders
+//!   return a [`SubmitError`] and change nothing.
+//! - Change resting orders with [`OrderBook::cancel`] and [`OrderBook::reduce`],
+//!   and look one up with [`OrderBook::order`].
+//! - Read the book with [`OrderBook::best_bid`], [`OrderBook::best_ask`],
+//!   [`OrderBook::depth`], [`OrderBook::level_count`] and [`OrderBook::side_qty`].
 //!
 //! Prices and quantities are fixed-point integers: one unit is `1 / 10^8`
 //! ([`SCALE`]). Parse them from text with [`str::parse`] for an exact value, or
@@ -24,9 +32,9 @@
 //!     qty: "2".parse::<Qty>().unwrap(),
 //!     timestamp: 1,
 //! };
-//! let result = book.submit(ask);
+//! let result = book.submit(ask).unwrap();
 //! assert!(result.trades.is_empty());
-//! assert_eq!(book.best_ask_price(), Some(ask.price.inner()));
+//! assert_eq!(book.best_ask().unwrap().price, ask.price);
 //!
 //! // A buy at the same price takes 1.5 units from it.
 //! let bid = Order {
@@ -36,40 +44,46 @@
 //!     qty: "1.5".parse().unwrap(),
 //!     timestamp: 2,
 //! };
-//! let result = book.submit(bid);
+//! let result = book.submit(bid).unwrap();
 //! assert_eq!(result.trades.len(), 1);
 //! assert_eq!(result.trades[0].maker_id, 1);
 //! assert_eq!(result.trades[0].qty, "1.5".parse().unwrap());
 //! assert!(result.resting.is_none());
 //!
-//! // 0.5 units of the first order are still in the book, as a scaled integer.
-//! assert_eq!(book.total_book_qty(), 50_000_000);
+//! // 0.5 units of the first order are still in the book.
+//! assert_eq!(book.order(1).unwrap().qty, "0.5".parse().unwrap());
+//!
+//! // Cancel it; the book is empty again.
+//! assert!(book.cancel(1).is_some());
+//! assert!(book.is_empty());
 //! ```
 //!
 //! # Scope
 //!
-//! The book is single-threaded and keeps everything in memory. There is no
-//! cancel, amend or depth API yet, and no persistence, networking or risk
-//! checks. It is not a production exchange.
+//! The book keeps everything in memory and matches one order at a time. It has
+//! no persistence, networking, self-trade prevention or risk checks. It is not
+//! an exchange.
 
+#![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 mod decimal;
-pub mod limit_level;
-pub mod match_result;
-pub mod order;
-pub mod order_book;
-pub mod price;
-pub mod qty;
-pub mod side;
-pub mod skiplist;
-pub mod trade;
+mod error;
+mod index;
+mod limit_level;
+mod match_result;
+mod order;
+mod order_book;
+mod price;
+mod qty;
+mod side;
+mod trade;
 
 pub use decimal::ParseDecimalError;
-pub use limit_level::LimitLevel;
+pub use error::{ReduceError, SubmitError};
 pub use match_result::MatchResult;
-pub use order::Order;
-pub use order_book::OrderBook;
+pub use order::{MarketOrder, Order, TimeInForce};
+pub use order_book::{Level, OrderBook};
 pub use price::Price;
 pub use qty::Qty;
 pub use side::Side;

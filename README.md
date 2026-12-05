@@ -1,6 +1,8 @@
 # Rust Limit Order Book & Matching Engine
 
 An in-memory Rust limit order book with **price-time priority** and partial fills.
+It can cancel, reduce and look up resting orders, report the depth of each
+side, and take immediate-or-cancel, fill-or-kill, post-only and market orders.
 Run the demo to see two orders at the same price and verify that the first order
 keeps its place after a partial fill. The library has no runtime dependencies.
 
@@ -36,21 +38,31 @@ Remaining book quantity: 65
 
 ## Matching behavior
 
-- Accepts limit orders only. Unfilled quantities rest at the order's limit price.
 - Buys match the lowest eligible ask first; sells match the highest eligible bid
   first. Trades execute at the resting order's price.
-- At a given price, orders fill in submission order. A partially filled resting
-  order retains its position until its remaining quantity is filled.
+- At a given price, orders fill in the order they reached the book. A partially
+  filled or reduced resting order keeps its place in the queue.
+- Order types: limit orders that rest until filled or cancelled, plus
+  immediate-or-cancel, fill-or-kill, post-only and market orders. Each result
+  reports its trades, the part that rests and the part that was cancelled.
+- Resting orders can be cancelled, reduced and looked up by id. An id must not
+  match an order that is already resting.
+- Invalid requests (zero quantity, zero price, an id already resting, an
+  increase through `reduce`) return an error and leave the book unchanged.
+- Read the book with `best_bid`, `best_ask`, `depth`, `level_count` and
+  `side_qty`. Quantity totals are `u128`, so they cannot overflow.
 - Prices and quantities use fixed-point integers scaled by `10^8`. `Price::new`
   and `Qty::new` accept already-scaled integers.
 - `"65000.25".parse::<Price>()` is exact and accepts up to 8 digits after the point.
   `from_f64` rounds and returns `None` for NaN, infinities, negatives, positive values
   that round to zero, and values from 33,554,432 up, where a float is not exact enough. `Qty` has the same methods.
 
-Each side uses a deterministic skip list for price levels. Reading the best price
-uses the first node; a full sweep may consume many resting orders and remove
-multiple levels, so matching is **not** a constant-time operation. Each level
-stores its resting orders in a FIFO queue with a cached total quantity.
+Each side keeps its price levels in a `BTreeMap`, and each level keeps its
+orders in a first-in, first-out queue with a cached total. Matching is **not** a
+constant-time operation: one order may fill many resting orders across many
+levels. Cancel, reduce and lookup scan the queue at the order's price. The
+library has no `unsafe` code. [ARCHITECTURE.md](ARCHITECTURE.md) explains the
+design.
 
 ## Use it in your project
 
@@ -64,29 +76,28 @@ high-performance-matching-engine = { git = "https://github.com/0xmrpinheiro/high
 Then, in `src/main.rs`:
 
 ```rust
-use high_performance_matching_engine::{Order, OrderBook, Side};
+use high_performance_matching_engine::{Order, OrderBook, Side, TimeInForce};
+
+fn order(id: u64, side: Side, price: &str, qty: &str) -> Order {
+    Order {
+        id,
+        side,
+        price: price.parse().unwrap(),
+        qty: qty.parse().unwrap(),
+        timestamp: id,
+    }
+}
 
 fn main() {
     let mut book = OrderBook::new();
 
-    // Sell 2 units at 100.50. Nothing to match, so it rests in the book.
-    book.submit(Order {
-        id: 1,
-        side: Side::Sell,
-        price: "100.50".parse().unwrap(),
-        qty: "2".parse().unwrap(),
-        timestamp: 1,
-    });
+    // Two sell orders rest in the book: nothing to match yet.
+    book.submit(order(1, Side::Sell, "100.50", "2")).unwrap();
+    book.submit(order(2, Side::Sell, "101", "3")).unwrap();
 
-    // Buy 1.5 units at up to 101. It trades with order 1 at 100.50.
-    let result = book.submit(Order {
-        id: 2,
-        side: Side::Buy,
-        price: "101".parse().unwrap(),
-        qty: "1.5".parse().unwrap(),
-        timestamp: 2,
-    });
-
+    // Buy 2.5 at up to 101, and cancel whatever does not fill at once.
+    let buy = order(3, Side::Buy, "101", "2.5");
+    let result = book.submit_with(buy, TimeInForce::ImmediateOrCancel).unwrap();
     for trade in &result.trades {
         println!(
             "trade: {} @ {} (maker #{}, taker #{})",
@@ -96,15 +107,27 @@ fn main() {
             trade.taker_id
         );
     }
-    println!("order 2 still resting: {}", result.resting.is_some());
+
+    // Order 2 has 2.5 left. Cut it to 1, then look at the asks.
+    book.reduce(2, "1".parse().unwrap()).unwrap();
+    for level in book.depth(Side::Sell, 5) {
+        println!("ask level: {} x {}", level.price.to_f64(), level.orders);
+    }
+
+    let cancelled = book.cancel(2).unwrap();
+    println!("cancelled #{} with {} open", cancelled.id, cancelled.qty.to_f64());
+    println!("book empty: {}", book.is_empty());
 }
 ```
 
 `cargo run` prints:
 
 ```text
-trade: 1.5 @ 100.5 (maker #1, taker #2)
-order 2 still resting: false
+trade: 2 @ 100.5 (maker #1, taker #3)
+trade: 0.5 @ 101 (maker #2, taker #3)
+ask level: 101 x 1
+cancelled #2 with 1 open
+book empty: true
 ```
 
 To build the API docs, run `cargo doc --open`.
@@ -113,57 +136,48 @@ To build the API docs, run `cargo doc --open`.
 
 It is:
 
-- A small library that keeps one order book in memory and matches limit orders.
-- Tested against a simple reference book with random orders.
+- A small library that keeps one order book in memory and matches orders.
+- Tested against a simple reference book with random orders, cancels and
+  reduces of every type.
+- Usable from any thread: `OrderBook` is `Send` and `Sync`. It has no locks of
+  its own; wrap it in a `Mutex` to share it.
 
 It is not:
 
-- A production exchange. There are no networking, persistence or risk checks.
-- A full order book API. There is no cancel, amend or market-depth API yet.
-- Usable across threads. `OrderBook` is neither `Send` nor `Sync`, so you cannot
-  move it to another thread, share it, or wrap it in a `Mutex` for other threads.
-  Make it and use it on one thread.
-
-Known limitations:
-
-- Quantity totals are not checked for overflow: past `u64::MAX`, debug builds panic
-  and release builds report a wrong total.
-- Duplicate order ids are accepted, so `maker_id` may not identify a single order.
+- An exchange. There is no networking, persistence, self-trade prevention or
+  risk checking.
+- Able to amend a price or raise a quantity. Cancel and submit a new order
+  instead.
 
 ## Benchmarks
 
 ```bash
-cargo bench --locked --bench matching_bench -- --sample-count 100 --sample-size 1
+cargo bench --locked --bench matching_bench
 ```
 
-Divan builds a fresh book for each iteration outside the timed section. Each book
-has one resting order per price level. The benchmark times one `submit()` that
-sweeps the entire opposite side; this includes trade creation and the removal of
-filled price levels, but not book construction or destruction of the final result.
+The benchmark times new price levels, cancels, a mixed flow (65 % new orders,
+30 % cancels, 5 % orders that cross the spread) and full sweeps, through the
+public API. [BENCHMARKS.md](BENCHMARKS.md) describes each workload and has the
+numbers, which are provisional: they come from a busy, shared Windows machine.
+On that machine the mixed flow took about 130 to 240 nanoseconds per operation
+with 200 to 2,000 price levels.
 
-Every fill takes the best level, which is always first in the list. No ordered
-search is measured: the benchmark never times finding or inserting a price in the
-middle of the book.
+The same file records why the book keeps its price levels in a `BTreeMap`:
+the original skip list was slower than a `BTreeMap` on every workload measured.
+A sorted `Vec` was faster than the `BTreeMap` on mixed flow, but not by the margin
+the experiment's rule asks for, so the `BTreeMap` was kept.
 
-Range of the medians from three runs on Windows 11 x86-64, AMD Ryzen 7 3800X,
-Rust 1.100.1, default optimized bench profile, with a light background container
-running:
-
-| Workload | 1,000 levels | 10,000 levels |
-| --- | ---: | ---: |
-| Buy sweeps asks | 278.5–286.8 µs | 4.995–5.761 ms |
-| Sell sweeps bids | 315.8–327.2 µs | 4.906–5.086 ms |
-
-These are times for the whole sweep on that machine, not per-trade latencies,
-end-to-end exchange latency, or a throughput guarantee.
+No other order book was measured, so these numbers do not show that this
+crate is faster than others.
 
 ## Tests and source
 
-- [`src/order_book.rs`](src/order_book.rs) — submission and matching
-- [`src/skiplist/`](src/skiplist/) — ordered index of price levels
+- [`src/order_book.rs`](src/order_book.rs) — submission, matching, cancel, reduce and the read methods
+- [`src/index.rs`](src/index.rs) — the ordered index of price levels
 - [`tests/integration_tests.rs`](tests/integration_tests.rs) — partial-fill and FIFO regressions
-- [`tests/model_tests.rs`](tests/model_tests.rs) — random orders compared, fill by fill, with a simple reference book
-- [`tests/property_tests.rs`](tests/property_tests.rs) — no crossed book, trade price ordering, and quantity conservation: `resting + 2 × executed = submitted`
+- [`tests/model_tests.rs`](tests/model_tests.rs) — random flows of every order type, cancels and reduces, compared step by step with a simple reference book
+- [`tests/property_tests.rs`](tests/property_tests.rs) — no crossed book, trade price order, errors change nothing, and quantity conservation: `resting + 2 × traded + cancelled + reduced = submitted`
+- [`tests/alloc_sweep.rs`](tests/alloc_sweep.rs) — one sweep of 1,000 levels makes fewer than 20 heap allocations
 
 ## License
 

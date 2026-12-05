@@ -13,10 +13,11 @@ include = [
     "/src/**/*.rs",
     "/examples/**/*.rs",
     "/tests/*.rs",
-    "/tests/*.proptest-regressions",
     "/benches/*.rs",
     "/README.md",
     "/CHANGELOG.md",
+    "/ARCHITECTURE.md",
+    "/BENCHMARKS.md",
     "/LICENSE-MIT",
     "/LICENSE-APACHE",
 ]
@@ -25,7 +26,6 @@ include = [
 
 [dev-dependencies]
 proptest = "1"
-divan = "0.1"
 
 [[bench]]
 name = "matching_bench"

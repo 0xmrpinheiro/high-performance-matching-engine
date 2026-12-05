@@ -1,68 +1,70 @@
-//! Price levels.
+//! All resting orders at one price.
 
 use std::collections::VecDeque;
 
-use crate::Order;
-use crate::Price;
-use crate::Qty;
+use crate::{Order, Price, Qty};
 
-/// All resting orders at one price, oldest first.
-///
-/// The book manages levels itself; this type is public so the skip list can
-/// expose it.
+/// The resting orders at one price, oldest first, with their total quantity.
 #[derive(Debug, Clone)]
-pub struct LimitLevel {
-    /// Price of every order in this level.
-    pub price: Price,
-    /// Resting orders in arrival order.
-    pub orders: VecDeque<Order>,
-    /// Sum of the open quantity of all orders in `orders`.
-    pub total_qty: Qty,
+pub(crate) struct LimitLevel {
+    pub(crate) price: Price,
+    pub(crate) orders: VecDeque<Order>,
+    /// Sum of the open quantity of `orders`. A `u128` cannot overflow: it would
+    /// take more than `2^64` orders of `u64::MAX` each.
+    pub(crate) total_qty: u128,
+}
+
+/// One fill against the oldest order of a level.
+pub(crate) struct Fill {
+    pub(crate) maker_id: u64,
+    pub(crate) qty: u64,
+    /// Open quantity the maker has left; zero means it left the book.
+    pub(crate) maker_remaining: u64,
 }
 
 impl LimitLevel {
-    /// Creates an empty level.
-    pub fn new(price: Price) -> Self {
+    pub(crate) fn new(price: Price) -> Self {
         Self {
             price,
             orders: VecDeque::new(),
-            total_qty: Qty::new(0),
+            total_qty: 0,
         }
     }
 
-    /// Adds an order at the back and adds its quantity to the total.
-    pub fn push_order(&mut self, order: Order) {
+    /// Adds an order at the back of the queue.
+    pub(crate) fn push_order(&mut self, order: Order) {
+        self.total_qty += u128::from(order.qty.inner());
         self.orders.push_back(order);
-        self.total_qty = Qty::new(self.total_qty.inner() + order.qty.inner());
     }
 
-    /// Removes the oldest order and subtracts its quantity from the total.
-    pub fn pop_order(&mut self) -> Option<Order> {
-        let order = self.orders.pop_front()?;
-        self.total_qty = Qty::new(self.total_qty.inner() - order.qty.inner());
+    /// Fills up to `max_qty` from the oldest order. A partly filled order keeps
+    /// its place; a fully filled one leaves the queue.
+    pub(crate) fn fill_front(&mut self, max_qty: u64) -> Option<Fill> {
+        let order = self.orders.front_mut()?;
+        let qty = max_qty.min(order.qty.inner());
+        let maker_remaining = order.qty.inner() - qty;
+        order.qty = Qty::new(maker_remaining);
+        let maker_id = order.id;
+        if maker_remaining == 0 {
+            self.orders.pop_front();
+        }
+        self.total_qty -= u128::from(qty);
+        Some(Fill {
+            maker_id,
+            qty,
+            maker_remaining,
+        })
+    }
+
+    /// Removes the order with this id. This scans the queue.
+    pub(crate) fn remove_order(&mut self, id: u64) -> Option<Order> {
+        let position = self.orders.iter().position(|order| order.id == id)?;
+        let order = self.orders.remove(position)?;
+        self.total_qty -= u128::from(order.qty.inner());
         Some(order)
     }
 
-    /// Returns the oldest order, if any.
-    pub fn front_order(&self) -> Option<&Order> {
-        self.orders.front()
-    }
-
-    /// Fill up to `max_qty` from the oldest order without moving its remainder.
-    pub(crate) fn fill_front(&mut self, max_qty: u64) -> Option<(u64, Qty)> {
-        let order = self.orders.front_mut()?;
-        let maker_id = order.id;
-        let filled = max_qty.min(order.qty.inner());
-        order.qty = Qty::new(order.qty.inner() - filled);
-        if order.qty.inner() == 0 {
-            self.orders.pop_front();
-        }
-        self.total_qty = Qty::new(self.total_qty.inner() - filled);
-        Some((maker_id, Qty::new(filled)))
-    }
-
-    /// Returns `true` if the level has no orders.
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.orders.is_empty()
     }
 }

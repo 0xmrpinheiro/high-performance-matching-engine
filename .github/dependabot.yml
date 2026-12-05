@@ -7,6 +7,11 @@ updates:
     groups:
       cargo:
         patterns: ['*']
+    ignore:
+      # proptest 1.12 needs Rust 1.88; CI tests the minimum, Rust 1.85.1.
+      # Remove this when rust-version in Cargo.toml goes up to 1.88 or later.
+      - dependency-name: proptest
+        versions: ['>=1.12']
 
   - package-ecosystem: github-actions
     directory: /

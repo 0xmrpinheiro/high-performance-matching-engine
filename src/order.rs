@@ -32,6 +32,20 @@ pub struct Order {
 ///
 /// It takes the best prices first. Whatever the book cannot fill is cancelled,
 /// never rested. Submit it with [`OrderBook::submit_market`](crate::OrderBook::submit_market).
+///
+/// ```
+/// use high_performance_matching_engine::{MarketOrder, OrderBook, Side};
+///
+/// let mut book = OrderBook::new();
+/// let order = MarketOrder {
+///     id: 1,
+///     side: Side::Sell,
+///     qty: "2".parse().unwrap(),
+///     timestamp: 0,
+/// };
+/// // An empty book fills nothing: all of it is cancelled.
+/// assert_eq!(book.submit_market(order).unwrap().cancelled, order.qty);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MarketOrder {
     /// Caller-chosen order id. It must differ from the id of every order
@@ -50,6 +64,23 @@ pub struct MarketOrder {
 /// Used with [`OrderBook::submit_with`](crate::OrderBook::submit_with).
 /// [`OrderBook::submit`](crate::OrderBook::submit) is the same as
 /// `GoodTillCancel`.
+///
+/// ```
+/// use high_performance_matching_engine::{Order, OrderBook, Side, TimeInForce};
+///
+/// let mut book = OrderBook::new();
+/// let order = Order {
+///     id: 1,
+///     side: Side::Buy,
+///     price: "100".parse().unwrap(),
+///     qty: "1".parse().unwrap(),
+///     timestamp: 0,
+/// };
+/// // Nothing to trade with: an immediate-or-cancel order is cancelled whole.
+/// let result = book.submit_with(order, TimeInForce::ImmediateOrCancel).unwrap();
+/// assert_eq!(result.cancelled, order.qty);
+/// assert!(book.is_empty());
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TimeInForce {
     /// Trade what it can, then rest the rest until it is filled or cancelled.

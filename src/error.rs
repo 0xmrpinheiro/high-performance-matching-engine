@@ -11,6 +11,23 @@ use crate::Qty;
 /// The book checks every rule before it changes anything, so after an error
 /// the book is exactly as it was. If an order breaks more than one rule, the
 /// error is the first one in this list.
+///
+/// ```
+/// use high_performance_matching_engine::{Order, OrderBook, Qty, Side, SubmitError};
+///
+/// let mut book = OrderBook::new();
+/// let order = Order {
+///     id: 1,
+///     side: Side::Buy,
+///     price: "100".parse().unwrap(),
+///     qty: Qty::new(0),
+///     timestamp: 0,
+/// };
+/// let err = book.submit(order).unwrap_err();
+/// assert_eq!(err, SubmitError::ZeroQuantity);
+/// assert_eq!(err.to_string(), "order quantity is zero");
+/// assert!(book.is_empty());
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SubmitError {
@@ -41,6 +58,15 @@ impl Error for SubmitError {}
 ///
 /// After an error the book is exactly as it was. If a request breaks more than
 /// one rule, the error is the first one in this list.
+///
+/// ```
+/// use high_performance_matching_engine::{OrderBook, Qty, ReduceError};
+///
+/// let mut book = OrderBook::new();
+/// let err = book.reduce(42, Qty::new(1)).unwrap_err();
+/// assert_eq!(err, ReduceError::UnknownOrder(42));
+/// assert_eq!(err.to_string(), "no order with id 42 is resting");
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ReduceError {

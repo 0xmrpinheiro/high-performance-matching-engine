@@ -11,6 +11,13 @@ pub enum Side {
 
 impl Side {
     /// The other side.
+    ///
+    /// ```
+    /// use high_performance_matching_engine::Side;
+    ///
+    /// assert_eq!(Side::Buy.opposite(), Side::Sell);
+    /// assert_eq!(Side::Sell.opposite(), Side::Buy);
+    /// ```
     pub fn opposite(self) -> Side {
         match self {
             Side::Buy => Side::Sell,

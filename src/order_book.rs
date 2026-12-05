@@ -50,6 +50,24 @@ pub struct OrderBook {
 }
 
 /// One price level, as returned by the read methods of [`OrderBook`].
+///
+/// ```
+/// use high_performance_matching_engine::{Order, OrderBook, Side};
+///
+/// let mut book = OrderBook::new();
+/// for id in [1, 2] {
+///     book.submit(Order {
+///         id,
+///         side: Side::Sell,
+///         price: "100".parse().unwrap(),
+///         qty: "0.25".parse().unwrap(),
+///         timestamp: 0,
+///     })
+///     .unwrap();
+/// }
+/// let level = book.best_ask().unwrap();
+/// assert_eq!((level.orders, level.total_qty), (2, 50_000_000));
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Level {
@@ -74,6 +92,13 @@ impl Level {
 
 impl OrderBook {
     /// Creates an empty book.
+    ///
+    /// ```
+    /// use high_performance_matching_engine::OrderBook;
+    ///
+    /// let book = OrderBook::new();
+    /// assert!(book.is_empty());
+    /// ```
     pub fn new() -> Self {
         Self::default()
     }
@@ -377,6 +402,20 @@ impl OrderBook {
     /// The resting order with this id, with its open quantity, or `None`.
     ///
     /// Finding the order scans the queue at its price.
+    ///
+    /// ```
+    /// # use high_performance_matching_engine::{Order, OrderBook, Side};
+    /// # fn order(id: u64, side: Side, price: &str, qty: &str) -> Order {
+    /// #     Order { id, side, price: price.parse().unwrap(), qty: qty.parse().unwrap(), timestamp: 0 }
+    /// # }
+    /// let mut book = OrderBook::new();
+    /// book.submit(order(1, Side::Sell, "100", "5")).unwrap();
+    /// book.submit(order(2, Side::Buy, "100", "2")).unwrap();
+    ///
+    /// // Order 1 has 3 left; order 2 filled and is not resting.
+    /// assert_eq!(book.order(1).unwrap().qty, "3".parse().unwrap());
+    /// assert_eq!(book.order(2), None);
+    /// ```
     pub fn order(&self, id: u64) -> Option<&Order> {
         let &(side, price) = self.orders.get(&id)?;
         self.side(side)
@@ -387,11 +426,40 @@ impl OrderBook {
     }
 
     /// The highest bid level, or `None` if there are no bids.
+    ///
+    /// ```
+    /// # use high_performance_matching_engine::{Order, OrderBook, Side};
+    /// # fn order(id: u64, side: Side, price: &str, qty: &str) -> Order {
+    /// #     Order { id, side, price: price.parse().unwrap(), qty: qty.parse().unwrap(), timestamp: 0 }
+    /// # }
+    /// let mut book = OrderBook::new();
+    /// assert_eq!(book.best_bid(), None);
+    /// book.submit(order(1, Side::Buy, "99", "1")).unwrap();
+    /// book.submit(order(2, Side::Buy, "100", "2")).unwrap();
+    /// book.submit(order(3, Side::Buy, "100", "3")).unwrap();
+    ///
+    /// let best = book.best_bid().unwrap();
+    /// assert_eq!(best.price, "100".parse().unwrap());
+    /// assert_eq!(best.orders, 2);
+    /// // Totals are counts of 1 / 10^8.
+    /// assert_eq!(best.total_qty, 5 * 100_000_000);
+    /// ```
     pub fn best_bid(&self) -> Option<Level> {
         self.bids.first().map(Level::of)
     }
 
     /// The lowest ask level, or `None` if there are no asks.
+    ///
+    /// ```
+    /// # use high_performance_matching_engine::{Order, OrderBook, Side};
+    /// # fn order(id: u64, side: Side, price: &str, qty: &str) -> Order {
+    /// #     Order { id, side, price: price.parse().unwrap(), qty: qty.parse().unwrap(), timestamp: 0 }
+    /// # }
+    /// let mut book = OrderBook::new();
+    /// book.submit(order(1, Side::Sell, "101", "1")).unwrap();
+    /// book.submit(order(2, Side::Sell, "100.5", "1")).unwrap();
+    /// assert_eq!(book.best_ask().unwrap().price, "100.5".parse().unwrap());
+    /// ```
     pub fn best_ask(&self) -> Option<Level> {
         self.asks.first().map(Level::of)
     }
@@ -425,11 +493,36 @@ impl OrderBook {
     }
 
     /// Number of price levels on one side.
+    ///
+    /// ```
+    /// # use high_performance_matching_engine::{Order, OrderBook, Side};
+    /// # fn order(id: u64, side: Side, price: &str, qty: &str) -> Order {
+    /// #     Order { id, side, price: price.parse().unwrap(), qty: qty.parse().unwrap(), timestamp: 0 }
+    /// # }
+    /// let mut book = OrderBook::new();
+    /// for (id, price) in [(1, "100"), (2, "100"), (3, "99")] {
+    ///     book.submit(order(id, Side::Buy, price, "1")).unwrap();
+    /// }
+    /// assert_eq!(book.level_count(Side::Buy), 2);
+    /// assert_eq!(book.level_count(Side::Sell), 0);
+    /// ```
     pub fn level_count(&self, side: Side) -> usize {
         self.side(side).len()
     }
 
     /// Open quantity of all resting orders on one side, in `1 / 10^8` steps.
+    ///
+    /// ```
+    /// # use high_performance_matching_engine::{Order, OrderBook, Side};
+    /// # fn order(id: u64, side: Side, price: &str, qty: &str) -> Order {
+    /// #     Order { id, side, price: price.parse().unwrap(), qty: qty.parse().unwrap(), timestamp: 0 }
+    /// # }
+    /// let mut book = OrderBook::new();
+    /// book.submit(order(1, Side::Sell, "100", "1.5")).unwrap();
+    /// book.submit(order(2, Side::Sell, "101", "2")).unwrap();
+    /// assert_eq!(book.side_qty(Side::Sell), 350_000_000);
+    /// assert_eq!(book.side_qty(Side::Buy), 0);
+    /// ```
     pub fn side_qty(&self, side: Side) -> u128 {
         match side {
             Side::Buy => self.bid_qty,
@@ -438,11 +531,33 @@ impl OrderBook {
     }
 
     /// Number of resting orders on both sides.
+    ///
+    /// ```
+    /// # use high_performance_matching_engine::{Order, OrderBook, Side};
+    /// # fn order(id: u64, side: Side, price: &str, qty: &str) -> Order {
+    /// #     Order { id, side, price: price.parse().unwrap(), qty: qty.parse().unwrap(), timestamp: 0 }
+    /// # }
+    /// let mut book = OrderBook::new();
+    /// book.submit(order(1, Side::Sell, "100", "1")).unwrap();
+    /// book.submit(order(2, Side::Buy, "99", "1")).unwrap();
+    /// assert_eq!(book.len(), 2);
+    /// ```
     pub fn len(&self) -> usize {
         self.orders.len()
     }
 
     /// Returns `true` if no order is resting.
+    ///
+    /// ```
+    /// # use high_performance_matching_engine::{Order, OrderBook, Side};
+    /// # fn order(id: u64, side: Side, price: &str, qty: &str) -> Order {
+    /// #     Order { id, side, price: price.parse().unwrap(), qty: qty.parse().unwrap(), timestamp: 0 }
+    /// # }
+    /// let mut book = OrderBook::new();
+    /// assert!(book.is_empty());
+    /// book.submit(order(1, Side::Sell, "100", "1")).unwrap();
+    /// assert!(!book.is_empty());
+    /// ```
     pub fn is_empty(&self) -> bool {
         self.orders.is_empty()
     }

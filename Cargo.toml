@@ -2,11 +2,24 @@
 name = "high-performance-matching-engine"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.85.1"
 description = "In-memory Rust limit order book with price-time priority and partial fills"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 repository = "https://github.com/0xmrpinheiro/high-performance-matching-engine"
-keywords = ["order-book", "matching-engine", "limit-orders"]
+readme = "README.md"
+keywords = ["order-book", "matching-engine", "limit-orders", "trading", "fixed-point"]
+categories = ["finance", "data-structures"]
+include = [
+    "/src/**/*.rs",
+    "/examples/**/*.rs",
+    "/tests/*.rs",
+    "/tests/*.proptest-regressions",
+    "/benches/*.rs",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE-MIT",
+    "/LICENSE-APACHE",
+]
 
 [dependencies]
 

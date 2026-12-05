@@ -1,12 +1,27 @@
+//! Fixed-point quantities.
+
 use std::str::FromStr;
 
 use crate::decimal::{scaled_from_f64, scaled_from_str, ParseDecimalError};
 use crate::Price;
 
+/// A quantity as a whole number of `1 / 10^8` steps, the same scale as [`Price`].
+///
+/// Parse a quantity from text for an exact value:
+///
+/// ```
+/// use high_performance_matching_engine::Qty;
+///
+/// let qty: Qty = "1.5".parse().unwrap();
+/// assert_eq!(qty, Qty::new(150_000_000));
+/// assert_eq!(qty.to_f64(), 1.5);
+/// assert!("1.".parse::<Qty>().is_err());
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Qty(u64);
 
 impl Qty {
+    /// Wraps an already-scaled integer. `Qty::new(Price::SCALE)` is a quantity of 1.
     pub fn new(inner: u64) -> Self {
         Self(inner)
     }
@@ -18,14 +33,23 @@ impl Qty {
     /// a float is too coarse to give the exact step. Zero itself is accepted.
     ///
     /// For an exact conversion, or larger values, parse a string instead.
+    ///
+    /// ```
+    /// use high_performance_matching_engine::Qty;
+    ///
+    /// assert_eq!(Qty::from_f64(3.125), Some(Qty::new(312_500_000)));
+    /// assert_eq!(Qty::from_f64(1e-9), None);
+    /// ```
     pub fn from_f64(value: f64) -> Option<Self> {
         scaled_from_f64(value).map(Self)
     }
 
+    /// Returns the scaled integer, in `1 / 10^8` steps.
     pub fn inner(&self) -> u64 {
         self.0
     }
 
+    /// Converts to a float, for display. Large values may lose precision.
     pub fn to_f64(&self) -> f64 {
         self.0 as f64 / Price::SCALE as f64
     }

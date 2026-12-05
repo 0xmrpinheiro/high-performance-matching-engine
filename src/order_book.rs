@@ -1,3 +1,5 @@
+//! The order book and its matching logic.
+
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::limit_level::LimitLevel;
@@ -8,6 +10,34 @@ use crate::side::Side;
 use crate::skiplist::comparator::{BuyComparator, SellComparator};
 use crate::skiplist::SkipList;
 
+/// A limit order book for one instrument.
+///
+/// Buys match the lowest ask first and sells match the highest bid first.
+/// Orders at the same price fill in the order they arrived. Every trade is at
+/// the resting order's price. The book is neither `Send` nor `Sync`: make it and
+/// use it on one thread.
+///
+/// ```compile_fail
+/// fn assert_send<T: Send>() {}
+/// assert_send::<high_performance_matching_engine::OrderBook>();
+/// ```
+///
+/// ```
+/// use high_performance_matching_engine::{Order, OrderBook, Price, Qty, Side};
+///
+/// let mut book = OrderBook::new();
+/// let order = Order {
+///     id: book.generate_order_id(),
+///     side: Side::Buy,
+///     price: "99.5".parse::<Price>().unwrap(),
+///     qty: "10".parse::<Qty>().unwrap(),
+///     timestamp: 0,
+/// };
+/// book.submit(order);
+/// assert_eq!(book.best_bid_price(), Some(order.price.inner()));
+/// assert_eq!(book.bid_levels(), 1);
+/// assert!(!book.is_book_crossed());
+/// ```
 pub struct OrderBook {
     bids: SkipList<BuyComparator>,
     asks: SkipList<SellComparator>,
@@ -22,6 +52,7 @@ impl Default for OrderBook {
 }
 
 impl OrderBook {
+    /// Creates an empty book.
     pub fn new() -> Self {
         Self {
             bids: SkipList::new(16),
@@ -31,6 +62,48 @@ impl OrderBook {
         }
     }
 
+    /// Matches a limit order against the book, then rests any unfilled part.
+    ///
+    /// The order trades with resting orders on the other side while their price
+    /// is at or better than its limit. Trades are returned in the order they
+    /// happened. Whatever is left rests in the book at the order's limit price
+    /// and is also returned as [`MatchResult::resting`].
+    ///
+    /// The time this takes grows with the number of orders and price levels the
+    /// order fills against.
+    ///
+    /// ```
+    /// use high_performance_matching_engine::{Order, OrderBook, Price, Qty, Side};
+    ///
+    /// fn order(id: u64, side: Side, price: &str, qty: &str) -> Order {
+    ///     Order {
+    ///         id,
+    ///         side,
+    ///         price: price.parse::<Price>().unwrap(),
+    ///         qty: qty.parse::<Qty>().unwrap(),
+    ///         timestamp: id,
+    ///     }
+    /// }
+    ///
+    /// let mut book = OrderBook::new();
+    /// book.submit(order(1, Side::Sell, "101", "5"));
+    /// book.submit(order(2, Side::Sell, "100", "5"));
+    ///
+    /// // Takes all of #2 at 100, then 2 units of #1 at 101; nothing rests.
+    /// let result = book.submit(order(3, Side::Buy, "101", "7"));
+    /// let fills: Vec<_> = result
+    ///     .trades
+    ///     .iter()
+    ///     .map(|t| (t.maker_id, t.price.to_f64(), t.qty.to_f64()))
+    ///     .collect();
+    /// assert_eq!(fills, [(2, 100.0, 5.0), (1, 101.0, 2.0)]);
+    /// assert!(result.resting.is_none());
+    ///
+    /// // A buy below the best ask does not trade and rests as a bid.
+    /// let result = book.submit(order(4, Side::Buy, "99", "1"));
+    /// assert!(result.trades.is_empty());
+    /// assert_eq!(result.resting.unwrap().id, 4);
+    /// ```
     pub fn submit(&mut self, incoming: Order) -> MatchResult {
         let mut result = MatchResult::default();
         let mut remaining_qty = incoming.qty.inner();
@@ -147,30 +220,39 @@ impl OrderBook {
         result
     }
 
+    /// Returns a new order id, counting up from 1. Using it is optional.
     pub fn generate_order_id(&self) -> u64 {
         self.next_order_id.fetch_add(1, Ordering::Relaxed)
     }
 
+    /// Number of bid price levels. This walks all bid levels.
     pub fn bid_levels(&self) -> usize {
         self.bids.len()
     }
 
+    /// Number of ask price levels. This walks all ask levels.
     pub fn ask_levels(&self) -> usize {
         self.asks.len()
     }
 
+    /// Highest bid price as a scaled integer, or `None` if there are no bids.
     pub fn best_bid_price(&self) -> Option<u64> {
         self.bids.front().map(|n| unsafe { (*n).price.inner() })
     }
 
+    /// Lowest ask price as a scaled integer, or `None` if there are no asks.
     pub fn best_ask_price(&self) -> Option<u64> {
         self.asks.front().map(|n| unsafe { (*n).price.inner() })
     }
 
+    /// Open quantity of all resting orders on both sides, as a scaled integer.
+    /// This walks every level.
     pub fn total_book_qty(&self) -> u64 {
         self.bids.total_qty() + self.asks.total_qty()
     }
 
+    /// Returns `true` if the best bid is at or above the best ask. Matching keeps
+    /// this `false`; it is a check for tests.
     pub fn is_book_crossed(&self) -> bool {
         match (self.bids.front(), self.asks.front()) {
             (Some(bid), Some(ask)) => unsafe { (*bid).price.inner() >= (*ask).price.inner() },

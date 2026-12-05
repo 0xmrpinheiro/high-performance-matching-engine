@@ -14,8 +14,13 @@ use crate::skiplist::SkipList;
 ///
 /// Buys match the lowest ask first and sells match the highest bid first.
 /// Orders at the same price fill in the order they arrived. Every trade is at
-/// the resting order's price. The book is not `Send`: use it from the thread that
-/// made it.
+/// the resting order's price. The book is neither `Send` nor `Sync`: make it and
+/// use it on one thread.
+///
+/// ```compile_fail
+/// fn assert_send<T: Send>() {}
+/// assert_send::<high_performance_matching_engine::OrderBook>();
+/// ```
 ///
 /// ```
 /// use high_performance_matching_engine::{Order, OrderBook, Price, Qty, Side};

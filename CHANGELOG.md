@@ -6,13 +6,16 @@ No version has been released yet.
 
 ## Unreleased
 
-### Breaking
+### Changed
 
-- `Price::from_f64` and `Qty::from_f64` now return `Option`. They return `None`
-  for NaN, infinities, negative values, positive values that round to zero, and
-  values from 33,554,432 up. Before, NaN and negative values became 0, so a sell
+- **Breaking:** `Price::from_f64` and `Qty::from_f64` now return `Option`. They
+  return `None` for NaN, infinities, negative values, positive values that round
+  to zero, and values from 33,554,432 up. Before, NaN and negative values became 0, so a sell
   with such a price traded at any price, and infinities became `u64::MAX`.
-- The minimum supported Rust version is now 1.85.
+- **Breaking:** the minimum supported Rust version is now 1.85.1 (it was 1.75).
+- The benchmark builds a fresh book outside the timed section and times one
+  `submit()` that sweeps the whole other side. README numbers are ranges from
+  three runs.
 
 ### Added
 
@@ -24,8 +27,10 @@ No version has been released yet.
   prices, the level counts and the total quantity.
 - Regression tests for first-in-first-out order after partial fills on both sides.
 - API documentation for every public item, with examples that run as doc tests.
-- Crate metadata (description, license, repository, keywords, categories) and a
-  smaller package that leaves out tests, benchmarks and CI files.
+- The MIT `LICENSE` file.
+- Crate metadata: a corrected repository URL and description, plus readme,
+  keywords and categories. The package leaves out CI and editor files.
+- A doc test that shows `OrderBook` cannot be sent to another thread.
 - README sections on how to add the crate to a project, supported Rust versions,
   and what the crate is and is not.
 - CI on Linux, Windows and macOS with Rust 1.85.1 and stable, plus formatting,
@@ -38,9 +43,4 @@ No version has been released yet.
 - The skip list now builds upper links. Before, its generator started odd and
   only advanced when even, so every node got height 0 and the list was a plain
   linked list.
-
-### Changed
-
-- The benchmark builds a fresh book outside the timed section and times one
-  `submit()` that sweeps the whole other side. README numbers are ranges from
-  three runs.
+- The unit tests compile again. Before, a test in `src/qty.rs` was not valid Rust.

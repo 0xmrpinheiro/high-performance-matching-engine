@@ -7,7 +7,8 @@ keeps its place after a partial fill. The library has no runtime dependencies.
 ## Supported
 
 Linux, macOS and Windows, with Rust 1.85.1 or newer. CI tests Rust 1.85.1 and
-the latest stable Rust on all three. The library has no runtime dependencies.
+the latest stable Rust on all three (x86-64 Linux and Windows, Apple silicon
+macOS).
 
 ## Quick start
 
@@ -117,10 +118,11 @@ It is:
 
 It is not:
 
-- A production exchange. There is no networking, persistence, or risk checks.
+- A production exchange. There are no networking, persistence or risk checks.
 - A full order book API. There is no cancel, amend or market-depth API yet.
-- Thread-safe. An `OrderBook` cannot be sent to another thread; use it from the
-  thread that made it.
+- Usable across threads. `OrderBook` is neither `Send` nor `Sync`, so you cannot
+  move it to another thread, share it, or wrap it in a `Mutex` for other threads.
+  Make it and use it on one thread.
 
 Known limitations:
 

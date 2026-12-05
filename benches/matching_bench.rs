@@ -2,103 +2,27 @@
 //!
 //! ```text
 //! cargo bench --locked --bench matching_bench
-//! cargo bench --locked --features index-experiment --bench matching_bench
 //! ```
 //!
-//! The first command times the shipped `OrderBook`. The second times the same
-//! workloads on every price-level index of the storage experiment, interleaved,
-//! and applies the decision rule written in `BENCHMARKS.md`.
-//!
 //! Options after `--`: `--rounds N` (default 5), `--samples N` (default 21).
-//! Each round takes `samples` timed samples of every workload and index, rotating
-//! the order of the indexes from one sample to the next, and keeps the median.
-//! The table shows the lowest and highest of the round medians.
+//! Each round takes `samples` timed samples of every workload and keeps the
+//! median. The table shows the lowest and highest of the round medians.
+//!
+//! The storage experiment in `BENCHMARKS.md` ran these workloads on three
+//! price-level indexes; its code is in the commit named there.
 
 use std::hint::black_box;
 use std::time::Instant;
 
-use high_performance_matching_engine::{Order, Price, Qty, Side};
+use high_performance_matching_engine::{Order, OrderBook, Price, Qty, Side};
 
-/// What the benchmark needs from a book.
-trait Engine {
-    fn new() -> Self;
-    fn apply(&mut self, op: &Op);
-    fn levels(&self) -> usize;
-}
-
-macro_rules! engine {
-    ($ty:ty) => {
-        impl Engine for $ty {
-            fn new() -> Self {
-                <$ty>::new()
-            }
-            fn apply(&mut self, op: &Op) {
-                match *op {
-                    Op::Submit(order) => {
-                        black_box(self.submit(order));
-                    }
-                    Op::Cancel(id) => {
-                        black_box(self.cancel(id));
-                    }
-                }
-            }
-            fn levels(&self) -> usize {
-                self.bid_levels() + self.ask_levels()
-            }
+fn apply(book: &mut OrderBook, op: &Op) {
+    match *op {
+        Op::Submit(order) => {
+            black_box(book.submit(order));
         }
-    };
-}
-
-#[cfg(feature = "index-experiment")]
-mod engines {
-    use super::*;
-    use high_performance_matching_engine::index_experiment::{
-        BTreeMapBook, SkipListBook, SortedVecBook,
-    };
-    engine!(SkipListBook);
-    engine!(BTreeMapBook);
-    engine!(SortedVecBook);
-    pub const NAMES: [&str; 3] = ["skip list", "BTreeMap", "sorted Vec"];
-    pub type E0 = SkipListBook;
-    pub type E1 = BTreeMapBook;
-    pub type E2 = SortedVecBook;
-}
-
-#[cfg(not(feature = "index-experiment"))]
-mod engines {
-    use super::*;
-    use high_performance_matching_engine::OrderBook;
-    engine!(OrderBook);
-    pub const NAMES: [&str; 1] = ["OrderBook"];
-    pub type E0 = OrderBook;
-}
-
-use engines::*;
-use super_engine::*;
-
-/// Dispatch by index into `engines`.
-mod super_engine {
-    use super::*;
-
-    pub fn sample(variant: usize, case: &Case) -> f64 {
-        match variant {
-            0 => run::<E0>(case),
-            #[cfg(feature = "index-experiment")]
-            1 => run::<E1>(case),
-            #[cfg(feature = "index-experiment")]
-            2 => run::<E2>(case),
-            _ => unreachable!(),
-        }
-    }
-
-    pub fn levels_after(variant: usize, case: &Case) -> usize {
-        match variant {
-            0 => final_levels::<E0>(case),
-            #[cfg(feature = "index-experiment")]
-            1 => final_levels::<E1>(case),
-            #[cfg(feature = "index-experiment")]
-            2 => final_levels::<E2>(case),
-            _ => unreachable!(),
+        Op::Cancel(id) => {
+            black_box(book.cancel(id));
         }
     }
 }
@@ -119,17 +43,15 @@ struct Case {
     units: usize,
     /// Fresh books per sample, so a sample is long enough to time well.
     reps: usize,
-    /// Whether the storage decision uses this case.
-    decides: bool,
 }
 
-/// Timed books in one sample; returns nanoseconds per unit.
-fn run<E: Engine>(case: &Case) -> f64 {
-    let mut books: Vec<E> = (0..case.reps)
+/// Times `case.reps` fresh books; returns nanoseconds per unit.
+fn sample(case: &Case) -> f64 {
+    let mut books: Vec<OrderBook> = (0..case.reps)
         .map(|_| {
-            let mut book = E::new();
+            let mut book = OrderBook::new();
             for op in &case.setup {
-                book.apply(op);
+                apply(&mut book, op);
             }
             book
         })
@@ -137,7 +59,7 @@ fn run<E: Engine>(case: &Case) -> f64 {
     let start = Instant::now();
     for book in &mut books {
         for op in &case.timed {
-            book.apply(op);
+            apply(book, op);
         }
     }
     let elapsed = start.elapsed();
@@ -145,12 +67,12 @@ fn run<E: Engine>(case: &Case) -> f64 {
     elapsed.as_nanos() as f64 / (case.reps * case.units) as f64
 }
 
-fn final_levels<E: Engine>(case: &Case) -> usize {
-    let mut book = E::new();
+fn levels_after(case: &Case) -> usize {
+    let mut book = OrderBook::new();
     for op in case.setup.iter().chain(&case.timed) {
-        book.apply(op);
+        apply(&mut book, op);
     }
-    book.levels()
+    book.bid_levels() + book.ask_levels()
 }
 
 /// xorshift64: deterministic, so every index gets the same orders.
@@ -244,7 +166,6 @@ fn insert_case(levels: usize) -> Case {
         units: timed.len(),
         reps: reps_for(timed.len()),
         timed,
-        decides: false,
     }
 }
 
@@ -263,14 +184,13 @@ fn cancel_case(levels: usize) -> Case {
         units: timed.len(),
         reps: reps_for(timed.len()),
         timed,
-        decides: false,
     }
 }
 
 /// Mixed flow on a book with about `levels` live levels: 65 % passive adds in
 /// the band, 30 % cancels of a random earlier order (a miss if it was filled),
 /// 5 % marketable orders that take about six resting orders.
-fn mixed_case(levels: usize, decides: bool) -> Case {
+fn mixed_case(levels: usize) -> Case {
     let mut rng = Rng(0x2545_F491_4F6C_DD1D ^ levels as u64);
     let half = levels as u64 / 2;
     let setup = full_band(&mut rng, levels, 4);
@@ -303,7 +223,6 @@ fn mixed_case(levels: usize, decides: bool) -> Case {
         units: timed.len(),
         reps: 1,
         timed,
-        decides,
     }
 }
 
@@ -326,7 +245,6 @@ fn sweep_case(levels: usize) -> Case {
         timed: vec![Op::Submit(taker)],
         units: levels,
         reps: reps_for(levels),
-        decides: false,
     }
 }
 
@@ -343,41 +261,24 @@ fn arg(args: &[String], name: &str, default: usize) -> usize {
         .unwrap_or(default)
 }
 
-/// Lowest, middle and highest of the round medians.
-#[derive(Clone, Copy)]
-struct Range {
-    min: f64,
-    mid: f64,
-    max: f64,
-}
-
-/// `fast` is at least 1.25 times faster than `slow` and the ranges do not overlap.
-fn clearly_faster(fast: Range, slow: Range) -> bool {
-    slow.mid >= 1.25 * fast.mid && fast.max < slow.min
-}
-
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let rounds = arg(&args, "--rounds", 5);
     let samples = arg(&args, "--samples", 21);
-    let variants = NAMES.len();
 
     let cases = vec![
         insert_case(200),
         insert_case(2_000),
         cancel_case(200),
         cancel_case(2_000),
-        mixed_case(200, true),
-        mixed_case(2_000, true),
-        mixed_case(20_000, false),
+        mixed_case(200),
+        mixed_case(2_000),
+        mixed_case(20_000),
         sweep_case(1_000),
         sweep_case(10_000),
     ];
 
     for case in &cases {
-        let after: Vec<String> = (0..variants)
-            .map(|v| levels_after(v, case).to_string())
-            .collect();
         println!(
             "# {} {}: {} setup ops, {} timed ops x {} books, levels after: {}",
             case.name,
@@ -385,109 +286,45 @@ fn main() {
             case.setup.len(),
             case.timed.len(),
             case.reps,
-            after.join("/")
+            levels_after(case)
         );
     }
 
-    // medians[case][variant][round]
-    let mut medians = vec![vec![Vec::new(); variants]; cases.len()];
+    // medians[case][round]
+    let mut medians = vec![Vec::new(); cases.len()];
     for round in 0..rounds {
         for (c, case) in cases.iter().enumerate() {
-            let mut times = vec![Vec::new(); variants];
-            for v in 0..variants {
-                sample(v, case); // warm-up
-            }
-            for s in 0..samples {
-                for k in 0..variants {
-                    let v = (k + s + round) % variants;
-                    times[v].push(sample(v, case));
-                }
-            }
-            let line: Vec<String> = (0..variants)
-                .map(|v| {
-                    let m = median(&mut times[v]);
-                    medians[c][v].push(m);
-                    format!("{} {:.1}", NAMES[v], m)
-                })
-                .collect();
+            sample(case); // warm-up
+            let mut times: Vec<f64> = (0..samples).map(|_| sample(case)).collect();
+            let m = median(&mut times);
+            medians[c].push(m);
             println!(
-                "round {} {} {}: ns/{}: {}",
+                "round {} {} {}: ns/{}: {:.1}",
                 round + 1,
                 case.name,
                 case.levels,
                 case.unit,
-                line.join(", ")
+                m
             );
         }
     }
-
-    let ranges: Vec<Vec<Range>> = medians
-        .iter_mut()
-        .map(|per_variant| {
-            per_variant
-                .iter_mut()
-                .map(|m| {
-                    let mid = median(m);
-                    Range {
-                        min: m[0],
-                        mid,
-                        max: m[m.len() - 1],
-                    }
-                })
-                .collect()
-        })
-        .collect();
 
     println!();
     println!(
         "Nanoseconds per unit, lowest-highest of {rounds} round medians ({samples} samples each)."
     );
     println!();
-    let header: Vec<&str> = NAMES.to_vec();
-    println!("| Workload | Levels | Unit | {} |", header.join(" | "));
-    println!("| --- | ---: | --- |{}", " ---: |".repeat(variants));
-    for (case, row) in cases.iter().zip(&ranges) {
-        let cells: Vec<String> = row
-            .iter()
-            .map(|r| format!("{:.0}–{:.0}", r.min, r.max))
-            .collect();
+    println!("| Workload | Levels | Unit | OrderBook |");
+    println!("| --- | ---: | --- | ---: |");
+    for (case, m) in cases.iter().zip(&mut medians) {
+        m.sort_by(|a, b| a.total_cmp(b));
         println!(
-            "| {}{} | {} | {} | {} |",
+            "| {} | {} | {} | {:.0}–{:.0} |",
             case.name,
-            if case.decides { " (decides)" } else { "" },
             case.levels,
             case.unit,
-            cells.join(" | ")
+            m[0],
+            m[m.len() - 1]
         );
-    }
-
-    if variants == 3 {
-        let deciding: Vec<&Vec<Range>> = cases
-            .iter()
-            .zip(&ranges)
-            .filter(|(case, _)| case.decides)
-            .map(|(_, row)| row)
-            .collect();
-        let skip_wins = deciding
-            .iter()
-            .all(|row| clearly_faster(row[0], row[1]) && clearly_faster(row[0], row[2]));
-        let vec_wins = deciding.iter().all(|row| clearly_faster(row[2], row[1]));
-        for (case, row) in cases.iter().zip(&ranges).filter(|(c, _)| c.decides) {
-            println!(
-                "mixed {}: BTreeMap / skip list = {:.2}, sorted Vec / skip list = {:.2}, BTreeMap / sorted Vec = {:.2} (middle round medians)",
-                case.levels,
-                row[1].mid / row[0].mid,
-                row[2].mid / row[0].mid,
-                row[1].mid / row[2].mid,
-            );
-        }
-        let verdict = if skip_wins {
-            "keep the skip list"
-        } else if vec_wins {
-            "replace the skip list with the sorted Vec"
-        } else {
-            "replace the skip list with BTreeMap"
-        };
-        println!("Decision rule: {verdict}");
     }
 }

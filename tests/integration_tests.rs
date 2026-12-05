@@ -112,3 +112,19 @@ fn integration_partial_fill_preserves_fifo_on_both_sides() {
         assert_eq!(book.bid_levels(), 0);
     }
 }
+
+#[test]
+fn order_book_can_move_to_another_thread() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<OrderBook>();
+
+    let mut book = OrderBook::new();
+    book.submit(make_order(1, Side::Sell, 100, 5, 1));
+    let book = std::thread::spawn(move || {
+        book.submit(make_order(2, Side::Buy, 100, 2, 2));
+        book
+    })
+    .join()
+    .unwrap();
+    assert_eq!(book.total_book_qty(), 3);
+}

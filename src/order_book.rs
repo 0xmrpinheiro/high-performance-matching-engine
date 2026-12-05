@@ -2,26 +2,14 @@
 
 use std::collections::HashMap;
 
-use crate::index::{key, LevelIndex, SkipListIndex};
+use crate::index::{key, Levels};
 use crate::{MatchResult, Order, Price, Qty, Side, Trade};
 
-/// The order book type. During the storage experiment its price levels are in
-/// a skip list.
-pub type OrderBook = Book<SkipListIndex>;
-
-/// A limit order book for one instrument, generic over its price-level index.
-///
-/// Use it through [`OrderBook`].
+/// A limit order book for one instrument.
 ///
 /// Buys match the lowest ask first and sells match the highest bid first.
 /// Orders at the same price fill in the order they arrived. Every trade is at
-/// the resting order's price. The book is neither `Send` nor `Sync`: make it and
-/// use it on one thread.
-///
-/// ```compile_fail
-/// fn assert_send<T: Send>() {}
-/// assert_send::<high_performance_matching_engine::OrderBook>();
-/// ```
+/// the resting order's price.
 ///
 /// ```
 /// use high_performance_matching_engine::{Order, OrderBook, Price, Qty, Side};
@@ -39,9 +27,10 @@ pub type OrderBook = Book<SkipListIndex>;
 /// assert_eq!(book.bid_levels(), 1);
 /// assert!(!book.is_book_crossed());
 /// ```
-pub struct Book<I> {
-    bids: I,
-    asks: I,
+#[derive(Debug, Default)]
+pub struct OrderBook {
+    bids: Levels,
+    asks: Levels,
     /// Side and price of every resting order, by id.
     orders: HashMap<u64, (Side, Price)>,
     bid_qty: u128,
@@ -49,23 +38,10 @@ pub struct Book<I> {
     next_trade_id: u64,
 }
 
-impl<I: LevelIndex> Default for Book<I> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<I: LevelIndex> Book<I> {
+impl OrderBook {
     /// Creates an empty book.
     pub fn new() -> Self {
-        Self {
-            bids: I::default(),
-            asks: I::default(),
-            orders: HashMap::new(),
-            bid_qty: 0,
-            ask_qty: 0,
-            next_trade_id: 1,
-        }
+        Self::default()
     }
 
     /// Matches a limit order against the book, then rests any unfilled part.
@@ -174,6 +150,7 @@ impl<I: LevelIndex> Book<I> {
                 }
                 *total -= u128::from(fill.qty);
                 remaining -= fill.qty;
+                *next_trade_id += 1;
                 trades.push(Trade {
                     trade_id: *next_trade_id,
                     maker_id: fill.maker_id,
@@ -182,7 +159,6 @@ impl<I: LevelIndex> Book<I> {
                     qty: Qty::new(fill.qty),
                     timestamp: taker.timestamp,
                 });
-                *next_trade_id += 1;
             }
             if level.is_empty() {
                 levels.pop_first();
@@ -200,7 +176,7 @@ impl<I: LevelIndex> Book<I> {
             .push_order(order);
     }
 
-    fn side_mut(&mut self, side: Side) -> (&mut I, &mut u128) {
+    fn side_mut(&mut self, side: Side) -> (&mut Levels, &mut u128) {
         match side {
             Side::Buy => (&mut self.bids, &mut self.bid_qty),
             Side::Sell => (&mut self.asks, &mut self.ask_qty),

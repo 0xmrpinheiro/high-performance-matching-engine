@@ -21,10 +21,6 @@ include = [
     "/LICENSE-APACHE",
 ]
 
-[features]
-# Exposes the three price-level indexes for the storage benchmark. Not public API.
-index-experiment = []
-
 [dependencies]
 
 [dev-dependencies]

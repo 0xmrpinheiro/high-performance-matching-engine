@@ -1,5 +1,9 @@
 # Rust Limit Order Book & Matching Engine
 
+[![crates.io](https://img.shields.io/crates/v/high-performance-matching-engine.svg)](https://crates.io/crates/high-performance-matching-engine)
+[![docs.rs](https://img.shields.io/docsrs/high-performance-matching-engine)](https://docs.rs/high-performance-matching-engine)
+[![CI](https://github.com/0xmrpinheiro/high-performance-matching-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/0xmrpinheiro/high-performance-matching-engine/actions/workflows/ci.yml)
+
 An in-memory Rust limit order book with **price-time priority** and partial fills.
 It can cancel, reduce and look up resting orders, report the depth of each
 side, and take immediate-or-cancel, fill-or-kill, post-only and market orders.
@@ -66,11 +70,10 @@ design.
 
 ## Use it in your project
 
-The crate is not on crates.io. Add it as a git dependency in your `Cargo.toml`:
+Add the crate from [crates.io](https://crates.io/crates/high-performance-matching-engine):
 
-```toml
-[dependencies]
-high-performance-matching-engine = { git = "https://github.com/0xmrpinheiro/high-performance-matching-engine" }
+```bash
+cargo add high-performance-matching-engine
 ```
 
 Then, in `src/main.rs`:
@@ -130,7 +133,8 @@ cancelled #2 with 1 open
 book empty: true
 ```
 
-To build the API docs, run `cargo doc --open`.
+The API docs are on [docs.rs](https://docs.rs/high-performance-matching-engine).
+To build them locally, run `cargo doc --open`.
 
 ## What this is and is not
 
@@ -174,7 +178,7 @@ crate is faster than others.
 
 Planned work is tracked as issues in the
 [v0.2.0 milestone](https://github.com/0xmrpinheiro/high-performance-matching-engine/milestone/1):
-publishing to crates.io, optional self-trade prevention, an atomic amend,
+optional self-trade prevention, an atomic amend,
 constant-time cancel within a level, and firmer benchmark numbers.
 To suggest something else, [open an issue](https://github.com/0xmrpinheiro/high-performance-matching-engine/issues/new).
 

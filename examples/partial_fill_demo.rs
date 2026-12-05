@@ -1,8 +1,8 @@
-use high_performance_matching_engine::order::Order;
-use high_performance_matching_engine::order_book::OrderBook;
-use high_performance_matching_engine::price::Price;
-use high_performance_matching_engine::qty::Qty;
-use high_performance_matching_engine::side::Side;
+use high_performance_matching_engine::Order;
+use high_performance_matching_engine::OrderBook;
+use high_performance_matching_engine::Price;
+use high_performance_matching_engine::Qty;
+use high_performance_matching_engine::Side;
 
 fn make_order(id: u64, side: Side, price: u64, qty: u64, timestamp: u64) -> Order {
     Order {

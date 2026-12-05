@@ -1,16 +1,17 @@
 //! The order book and its matching logic.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::HashMap;
 
-use crate::limit_level::LimitLevel;
-use crate::match_result::MatchResult;
-use crate::order::Order;
-use crate::qty::Qty;
-use crate::side::Side;
-use crate::skiplist::comparator::{BuyComparator, SellComparator};
-use crate::skiplist::SkipList;
+use crate::index::{key, LevelIndex, SkipListIndex};
+use crate::{MatchResult, Order, Price, Qty, Side, Trade};
 
-/// A limit order book for one instrument.
+/// The order book type. During the storage experiment its price levels are in
+/// a skip list.
+pub type OrderBook = Book<SkipListIndex>;
+
+/// A limit order book for one instrument, generic over its price-level index.
+///
+/// Use it through [`OrderBook`].
 ///
 /// Buys match the lowest ask first and sells match the highest bid first.
 /// Orders at the same price fill in the order they arrived. Every trade is at
@@ -27,7 +28,7 @@ use crate::skiplist::SkipList;
 ///
 /// let mut book = OrderBook::new();
 /// let order = Order {
-///     id: book.generate_order_id(),
+///     id: 1,
 ///     side: Side::Buy,
 ///     price: "99.5".parse::<Price>().unwrap(),
 ///     qty: "10".parse::<Qty>().unwrap(),
@@ -38,27 +39,32 @@ use crate::skiplist::SkipList;
 /// assert_eq!(book.bid_levels(), 1);
 /// assert!(!book.is_book_crossed());
 /// ```
-pub struct OrderBook {
-    bids: SkipList<BuyComparator>,
-    asks: SkipList<SellComparator>,
-    next_order_id: AtomicU64,
-    next_trade_id: AtomicU64,
+pub struct Book<I> {
+    bids: I,
+    asks: I,
+    /// Side and price of every resting order, by id.
+    orders: HashMap<u64, (Side, Price)>,
+    bid_qty: u128,
+    ask_qty: u128,
+    next_trade_id: u64,
 }
 
-impl Default for OrderBook {
+impl<I: LevelIndex> Default for Book<I> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl OrderBook {
+impl<I: LevelIndex> Book<I> {
     /// Creates an empty book.
     pub fn new() -> Self {
         Self {
-            bids: SkipList::new(16),
-            asks: SkipList::new(16),
-            next_order_id: AtomicU64::new(1),
-            next_trade_id: AtomicU64::new(1),
+            bids: I::default(),
+            asks: I::default(),
+            orders: HashMap::new(),
+            bid_qty: 0,
+            ask_qty: 0,
+            next_trade_id: 1,
         }
     }
 
@@ -106,156 +112,135 @@ impl OrderBook {
     /// ```
     pub fn submit(&mut self, incoming: Order) -> MatchResult {
         let mut result = MatchResult::default();
-        let mut remaining_qty = incoming.qty.inner();
-
-        match incoming.side {
-            Side::Buy => {
-                while remaining_qty > 0 {
-                    let best_ask = match self.asks.front() {
-                        Some(node) => node,
-                        None => break,
-                    };
-                    let ask_price = unsafe { (*best_ask).price };
-
-                    if ask_price.inner() > incoming.price.inner() {
-                        break;
-                    }
-
-                    let limit_level = unsafe { &mut (*best_ask).limit_level };
-                    let (maker_id, trade_qty) = match limit_level.fill_front(remaining_qty) {
-                        Some(fill) => fill,
-                        None => {
-                            self.asks.remove(ask_price);
-                            continue;
-                        }
-                    };
-
-                    result.trades.push(crate::Trade {
-                        trade_id: self.next_trade_id.fetch_add(1, Ordering::Relaxed),
-                        maker_id,
-                        taker_id: incoming.id,
-                        price: ask_price,
-                        qty: trade_qty,
-                        timestamp: incoming.timestamp,
-                    });
-                    remaining_qty -= trade_qty.inner();
-
-                    if limit_level.is_empty() {
-                        self.asks.remove(ask_price);
-                    }
-                }
-
-                if remaining_qty > 0 {
-                    let mut resting_order = incoming;
-                    resting_order.qty = Qty::new(remaining_qty);
-
-                    if let Some(node) = self.bids.find(resting_order.price) {
-                        unsafe {
-                            (*node).limit_level.push_order(resting_order);
-                        }
-                    } else {
-                        let mut limit_level = LimitLevel::new(resting_order.price);
-                        limit_level.push_order(resting_order);
-                        self.bids.insert(resting_order.price, limit_level);
-                    }
-
-                    result.resting = Some(resting_order);
-                }
-            }
-            Side::Sell => {
-                while remaining_qty > 0 {
-                    let best_bid = match self.bids.front() {
-                        Some(node) => node,
-                        None => break,
-                    };
-                    let bid_price = unsafe { (*best_bid).price };
-
-                    if bid_price.inner() < incoming.price.inner() {
-                        break;
-                    }
-
-                    let limit_level = unsafe { &mut (*best_bid).limit_level };
-                    let (maker_id, trade_qty) = match limit_level.fill_front(remaining_qty) {
-                        Some(fill) => fill,
-                        None => {
-                            self.bids.remove(bid_price);
-                            continue;
-                        }
-                    };
-
-                    result.trades.push(crate::Trade {
-                        trade_id: self.next_trade_id.fetch_add(1, Ordering::Relaxed),
-                        maker_id,
-                        taker_id: incoming.id,
-                        price: bid_price,
-                        qty: trade_qty,
-                        timestamp: incoming.timestamp,
-                    });
-                    remaining_qty -= trade_qty.inner();
-
-                    if limit_level.is_empty() {
-                        self.bids.remove(bid_price);
-                    }
-                }
-
-                if remaining_qty > 0 {
-                    let mut resting_order = incoming;
-                    resting_order.qty = Qty::new(remaining_qty);
-
-                    if let Some(node) = self.asks.find(resting_order.price) {
-                        unsafe {
-                            (*node).limit_level.push_order(resting_order);
-                        }
-                    } else {
-                        let mut limit_level = LimitLevel::new(resting_order.price);
-                        limit_level.push_order(resting_order);
-                        self.asks.insert(resting_order.price, limit_level);
-                    }
-
-                    result.resting = Some(resting_order);
-                }
-            }
+        let limit = key(incoming.side.opposite(), incoming.price);
+        let remaining = self.take(&incoming, limit, &mut result.trades);
+        if remaining > 0 {
+            let mut resting = incoming;
+            resting.qty = Qty::new(remaining);
+            self.rest(resting);
+            result.resting = Some(resting);
         }
-
         result
     }
 
-    /// Returns a new order id, counting up from 1. Using it is optional.
-    pub fn generate_order_id(&self) -> u64 {
-        self.next_order_id.fetch_add(1, Ordering::Relaxed)
+    /// Removes a resting order and returns it with its open quantity, or `None`
+    /// if no order with this id rests in the book.
+    ///
+    /// Finding the order scans the queue at its price.
+    pub fn cancel(&mut self, id: u64) -> Option<Order> {
+        let (side, price) = self.orders.remove(&id)?;
+        let key = key(side, price);
+        let (levels, total) = self.side_mut(side);
+        let level = levels.get_mut(key).expect("an indexed order has a level");
+        let order = level
+            .remove_order(id)
+            .expect("an indexed order is in its level");
+        if level.is_empty() {
+            levels.remove(key);
+        }
+        *total -= u128::from(order.qty.inner());
+        Some(order)
     }
 
-    /// Number of bid price levels. This walks all bid levels.
+    /// Trades `taker` against the other side while the best price has a sort
+    /// key at or below `limit`. Returns the quantity left.
+    fn take(&mut self, taker: &Order, limit: u64, trades: &mut Vec<Trade>) -> u64 {
+        let mut remaining = taker.qty.inner();
+        let Self {
+            bids,
+            asks,
+            orders,
+            bid_qty,
+            ask_qty,
+            next_trade_id,
+        } = self;
+        let (levels, total) = match taker.side {
+            Side::Buy => (asks, ask_qty),
+            Side::Sell => (bids, bid_qty),
+        };
+        while remaining > 0 {
+            let Some(level) = levels.first_mut() else {
+                break;
+            };
+            if key(taker.side.opposite(), level.price) > limit {
+                break;
+            }
+            while remaining > 0 {
+                let Some(fill) = level.fill_front(remaining) else {
+                    break;
+                };
+                if fill.maker_remaining == 0 {
+                    orders.remove(&fill.maker_id);
+                }
+                *total -= u128::from(fill.qty);
+                remaining -= fill.qty;
+                trades.push(Trade {
+                    trade_id: *next_trade_id,
+                    maker_id: fill.maker_id,
+                    taker_id: taker.id,
+                    price: level.price,
+                    qty: Qty::new(fill.qty),
+                    timestamp: taker.timestamp,
+                });
+                *next_trade_id += 1;
+            }
+            if level.is_empty() {
+                levels.pop_first();
+            }
+        }
+        remaining
+    }
+
+    fn rest(&mut self, order: Order) {
+        self.orders.insert(order.id, (order.side, order.price));
+        let (levels, total) = self.side_mut(order.side);
+        *total += u128::from(order.qty.inner());
+        levels
+            .get_or_insert(key(order.side, order.price), order.price)
+            .push_order(order);
+    }
+
+    fn side_mut(&mut self, side: Side) -> (&mut I, &mut u128) {
+        match side {
+            Side::Buy => (&mut self.bids, &mut self.bid_qty),
+            Side::Sell => (&mut self.asks, &mut self.ask_qty),
+        }
+    }
+
+    /// Number of bid price levels.
     pub fn bid_levels(&self) -> usize {
         self.bids.len()
     }
 
-    /// Number of ask price levels. This walks all ask levels.
+    /// Number of ask price levels.
     pub fn ask_levels(&self) -> usize {
         self.asks.len()
     }
 
     /// Highest bid price as a scaled integer, or `None` if there are no bids.
     pub fn best_bid_price(&self) -> Option<u64> {
-        self.bids.front().map(|n| unsafe { (*n).price.inner() })
+        self.bids.first().map(|level| level.price.inner())
     }
 
     /// Lowest ask price as a scaled integer, or `None` if there are no asks.
     pub fn best_ask_price(&self) -> Option<u64> {
-        self.asks.front().map(|n| unsafe { (*n).price.inner() })
+        self.asks.first().map(|level| level.price.inner())
     }
 
     /// Open quantity of all resting orders on both sides, as a scaled integer.
-    /// This walks every level.
+    ///
+    /// # Panics
+    ///
+    /// If the total does not fit in a `u64`.
     pub fn total_book_qty(&self) -> u64 {
-        self.bids.total_qty() + self.asks.total_qty()
+        u64::try_from(self.bid_qty + self.ask_qty).expect("total fits in u64")
     }
 
     /// Returns `true` if the best bid is at or above the best ask. Matching keeps
     /// this `false`; it is a check for tests.
     pub fn is_book_crossed(&self) -> bool {
-        match (self.bids.front(), self.asks.front()) {
-            (Some(bid), Some(ask)) => unsafe { (*bid).price.inner() >= (*ask).price.inner() },
+        match (self.best_bid_price(), self.best_ask_price()) {
+            (Some(bid), Some(ask)) => bid >= ask,
             _ => false,
         }
     }
@@ -264,7 +249,7 @@ impl OrderBook {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::price::Price;
+    use crate::{Price, Qty};
 
     fn make_order(id: u64, side: Side, price: u64, qty: u64, timestamp: u64) -> Order {
         Order {
@@ -431,5 +416,47 @@ mod tests {
         assert_eq!(result.trades.len(), 2);
         assert_eq!(result.trades[0].maker_id, 1);
         assert_eq!(result.trades[1].maker_id, 2);
+    }
+
+    #[test]
+    fn cancel_removes_the_order_and_keeps_the_others_in_order() {
+        let mut book = OrderBook::new();
+        for id in 1..=3 {
+            book.submit(make_order(id, Side::Sell, 100, 10, id));
+        }
+        let cancelled = book.cancel(2).unwrap();
+        assert_eq!((cancelled.id, cancelled.qty.inner()), (2, 10));
+        assert_eq!(book.cancel(2).map(|o| o.id), None);
+        assert_eq!(book.total_book_qty(), 20);
+
+        let result = book.submit(make_order(4, Side::Buy, 100, 20, 4));
+        let makers: Vec<u64> = result.trades.iter().map(|t| t.maker_id).collect();
+        assert_eq!(makers, [1, 3]);
+        assert_eq!(book.ask_levels(), 0);
+    }
+
+    #[test]
+    fn cancel_of_the_last_order_removes_its_level() {
+        let mut book = OrderBook::new();
+        book.submit(make_order(1, Side::Buy, 100, 10, 1));
+        book.submit(make_order(2, Side::Buy, 99, 10, 2));
+        book.submit(make_order(3, Side::Buy, 98, 10, 3));
+        assert_eq!(book.cancel(2).unwrap().id, 2);
+        assert_eq!(book.bid_levels(), 2);
+        assert_eq!(book.cancel(1).unwrap().id, 1);
+        assert_eq!(book.best_bid_price(), Some(98));
+    }
+
+    #[test]
+    fn cancel_returns_the_open_part_and_fails_after_a_full_fill() {
+        let mut book = OrderBook::new();
+        book.submit(make_order(1, Side::Sell, 100, 10, 1));
+        book.submit(make_order(2, Side::Sell, 100, 10, 2));
+        book.submit(make_order(3, Side::Buy, 100, 14, 3));
+        assert!(book.cancel(1).is_none(), "order 1 was filled");
+        assert_eq!(book.cancel(2).unwrap().qty.inner(), 6);
+        assert!(book.cancel(99).is_none());
+        assert_eq!(book.total_book_qty(), 0);
+        assert_eq!(book.ask_levels(), 0);
     }
 }

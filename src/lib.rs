@@ -49,31 +49,42 @@
 //! # Scope
 //!
 //! The book is single-threaded and keeps everything in memory. There is no
-//! cancel, amend or depth API yet, and no persistence, networking or risk
+//! amend or depth API yet, and no persistence, networking or risk
 //! checks. It is not a production exchange.
 
 #![warn(missing_docs)]
 
 mod decimal;
-pub mod limit_level;
-pub mod match_result;
-pub mod order;
-pub mod order_book;
-pub mod price;
-pub mod qty;
-pub mod side;
-pub mod skiplist;
-pub mod trade;
+mod index;
+mod limit_level;
+mod match_result;
+mod order;
+mod order_book;
+mod price;
+mod qty;
+mod side;
+mod trade;
 
 pub use decimal::ParseDecimalError;
-pub use limit_level::LimitLevel;
 pub use match_result::MatchResult;
 pub use order::Order;
-pub use order_book::OrderBook;
+pub use order_book::{Book, OrderBook};
 pub use price::Price;
 pub use qty::Qty;
 pub use side::Side;
 pub use trade::Trade;
+
+/// Book types for the storage experiment in `BENCHMARKS.md`. Not public API.
+#[cfg(feature = "index-experiment")]
+#[doc(hidden)]
+pub mod index_experiment {
+    /// Price levels in the original skip list.
+    pub type SkipListBook = crate::Book<crate::index::SkipListIndex>;
+    /// Price levels in a `std::collections::BTreeMap`.
+    pub type BTreeMapBook = crate::Book<crate::index::BTreeIndex>;
+    /// Price levels in a sorted `Vec`.
+    pub type SortedVecBook = crate::Book<crate::index::SortedVecIndex>;
+}
 
 /// Fixed-point scale of [`Price`] and [`Qty`]: one whole unit is `10^8` steps.
 pub const SCALE: u64 = Price::SCALE;

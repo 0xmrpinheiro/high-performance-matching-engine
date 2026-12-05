@@ -8,3 +8,13 @@ pub enum Side {
     /// An ask: sells at the order price or higher.
     Sell,
 }
+
+impl Side {
+    /// The other side.
+    pub fn opposite(self) -> Side {
+        match self {
+            Side::Buy => Side::Sell,
+            Side::Sell => Side::Buy,
+        }
+    }
+}

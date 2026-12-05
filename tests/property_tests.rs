@@ -1,8 +1,8 @@
-use high_performance_matching_engine::order::Order;
-use high_performance_matching_engine::order_book::OrderBook;
-use high_performance_matching_engine::price::Price;
-use high_performance_matching_engine::qty::Qty;
-use high_performance_matching_engine::side::Side;
+use high_performance_matching_engine::Order;
+use high_performance_matching_engine::OrderBook;
+use high_performance_matching_engine::Price;
+use high_performance_matching_engine::Qty;
+use high_performance_matching_engine::Side;
 use proptest::prelude::*;
 
 fn make_order_strategy() -> impl Strategy<Value = Order> {

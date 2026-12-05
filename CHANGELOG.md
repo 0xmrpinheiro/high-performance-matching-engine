@@ -15,12 +15,43 @@ No version has been released yet.
 - **Breaking:** the minimum supported Rust version is now 1.85.1 (it was 1.75).
 - The crate is licensed under MIT or Apache-2.0, at your option. Before, it was MIT
   only.
-- The benchmark builds a fresh book outside the timed section and times one
-  `submit()` that sweeps the whole other side. README numbers are ranges from
-  three runs.
+- **Breaking:** `OrderBook::submit` returns `Result<MatchResult, SubmitError>`.
+  It refuses a zero quantity, a zero price and an id that is already resting,
+  and it checks all of them before it changes the book.
+- **Breaking:** the modules are private. Import every type from the crate root,
+  for example `high_performance_matching_engine::OrderBook` instead of
+  `high_performance_matching_engine::order_book::OrderBook`. `LimitLevel` and
+  the skip list types are no longer public.
+- **Breaking:** the read methods changed. `bid_levels` and `ask_levels` became
+  `level_count(side)`; `best_bid_price` and `best_ask_price` became `best_bid()`
+  and `best_ask()`, which return a `Level` (price, total quantity, order
+  count); `total_book_qty` became `side_qty(side)`, a `u128`.
+  `is_book_crossed` and `generate_order_id` are gone.
+- **Breaking:** `Trade` and `MatchResult` are `#[non_exhaustive]`. `Trade` has
+  new fields `taker_side` and `maker_remaining`; `MatchResult` has `cancelled`.
+- Price levels are kept in a `BTreeMap` instead of a hand-written skip list.
+  A benchmark of the skip list, a `BTreeMap` and a sorted `Vec` decided this
+  (`BENCHMARKS.md`). The crate now has no `unsafe` code and forbids it, and
+  `OrderBook` is `Send` and `Sync`.
+- The benchmark no longer uses divan. It times insert, cancel, mixed flow and
+  sweep workloads over 5 rounds and prints the range of the round medians.
 
 ### Added
 
+- `OrderBook::cancel`, `OrderBook::reduce` (lowers the quantity and keeps the
+  queue position) and `OrderBook::order`, through an index of resting order ids.
+- Order types: `submit_with` and `TimeInForce` (good-till-cancel,
+  immediate-or-cancel, fill-or-kill, post-only), and `submit_market` with
+  `MarketOrder`. `MatchResult::cancelled` reports what was not filled or rested.
+- Read methods: `best_bid`, `best_ask`, `depth(side, n)`, `level_count`,
+  `side_qty`, `len` and `is_empty`, and the `Level` type.
+- `SubmitError` and `ReduceError`, `MatchResult::filled` and `Side::opposite`.
+  `Order`, `Trade` and `MatchResult` can be compared with `==`.
+- `BENCHMARKS.md` with the storage decision, and `ARCHITECTURE.md`.
+- Tests: the model test covers every order type, cancels, reduces, duplicate
+  ids and invalid orders; properties check that errors change nothing and that
+  quantity is conserved across trades, cancels and reduces; a test counts heap
+  allocations in a 1,000-level sweep; a test moves the book to another thread.
 - `FromStr` for `Price` and `Qty`, so `"65000.25".parse::<Price>()` gives the
   exact value without going through a float. Signs, exponents, spaces and more
   than 8 digits after the point are errors (`ParseDecimalError`).
@@ -32,7 +63,6 @@ No version has been released yet.
 - The license files `LICENSE-MIT` and `LICENSE-APACHE`.
 - Crate metadata: a corrected repository URL and description, plus readme,
   keywords and categories. The package leaves out CI and editor files.
-- A doc test that shows `OrderBook` cannot be sent to another thread.
 - README sections on how to add the crate to a project, supported Rust versions,
   and what the crate is and is not.
 - CI on Linux, Windows and macOS with Rust 1.85.1 and stable, plus formatting,
@@ -40,6 +70,11 @@ No version has been released yet.
 
 ### Fixed
 
+- Duplicate order ids are refused. Before, they were accepted, so `maker_id`
+  did not always name a single order.
+- Quantity totals cannot overflow. Before, a total above `u64::MAX` panicked in
+  debug builds and was wrong in release builds.
+- A sweep no longer allocates once per removed price level.
 - A partially filled resting order now keeps its place at the front of its price
   level. Before, it moved to the back of the queue.
 - The skip list now builds upper links. Before, its generator started odd and

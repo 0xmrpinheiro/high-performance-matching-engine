@@ -56,8 +56,8 @@ jobs:
         run: cargo +${{ matrix.rust }} test --locked --doc
       - name: Run the partial-fill demo
         run: cargo +${{ matrix.rust }} run --locked --example partial_fill_demo
-      - name: Compile the benchmark
-        run: cargo +${{ matrix.rust }} bench --locked --bench matching_bench --no-run
+      - name: Run the benchmark once, as a smoke test
+        run: cargo +${{ matrix.rust }} bench --locked --bench matching_bench -- --rounds 1 --samples 1
       - name: Check the package builds
         run: cargo +${{ matrix.rust }} package --locked
 

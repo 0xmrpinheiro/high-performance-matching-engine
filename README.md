@@ -1,6 +1,8 @@
 # Rust Limit Order Book & Matching Engine
 
 An in-memory Rust limit order book with **price-time priority** and partial fills.
+It can cancel, reduce and look up resting orders, report the depth of each
+side, and take immediate-or-cancel, fill-or-kill, post-only and market orders.
 Run the demo to see two orders at the same price and verify that the first order
 keeps its place after a partial fill. The library has no runtime dependencies.
 
@@ -150,29 +152,21 @@ It is not:
 ## Benchmarks
 
 ```bash
-cargo bench --locked --bench matching_bench -- --sample-count 100 --sample-size 1
+cargo bench --locked --bench matching_bench
 ```
 
-Divan builds a fresh book for each iteration outside the timed section. Each book
-has one resting order per price level. The benchmark times one `submit()` that
-sweeps the entire opposite side; this includes trade creation and the removal of
-filled price levels, but not book construction or destruction of the final result.
+The benchmark times new price levels, cancels, a mixed flow (65 % new orders,
+30 % cancels, 5 % orders that cross the spread) and full sweeps, through the
+public API. [BENCHMARKS.md](BENCHMARKS.md) describes each workload and has the
+numbers, which are provisional: they come from a busy, shared Windows machine.
+On that machine the mixed flow took about 130 to 240 nanoseconds per operation
+with 200 to 2,000 price levels.
 
-Every fill takes the best level, which is always first in the list. No ordered
-search is measured: the benchmark never times finding or inserting a price in the
-middle of the book.
+The same file records why the book keeps its price levels in a `BTreeMap`:
+the original skip list was slower than a `BTreeMap` on every workload measured.
 
-Range of the medians from three runs on Windows 11 x86-64, AMD Ryzen 7 3800X,
-Rust 1.100.1, default optimized bench profile, with a light background container
-running:
-
-| Workload | 1,000 levels | 10,000 levels |
-| --- | ---: | ---: |
-| Buy sweeps asks | 278.5–286.8 µs | 4.995–5.761 ms |
-| Sell sweeps bids | 315.8–327.2 µs | 4.906–5.086 ms |
-
-These are times for the whole sweep on that machine, not per-trade latencies,
-end-to-end exchange latency, or a throughput guarantee.
+No other order book was measured, so these numbers do not show that this
+crate is faster than others.
 
 ## Tests and source
 

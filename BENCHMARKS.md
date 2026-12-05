@@ -1,5 +1,44 @@
 # Benchmarks
 
+Two sets of numbers: the shipped `OrderBook`, and the experiment that chose how
+it stores price levels. All numbers so far come from a shared, busy machine
+and are **provisional**.
+
+## The shipped order book
+
+Command:
+
+```bash
+cargo bench --locked --bench matching_bench
+```
+
+It runs every workload (described under "Workloads" below) in 5 rounds of 21
+samples and prints the lowest and highest round median.
+
+- Machine: Windows 11 x86-64, AMD Ryzen 7 3800X (8 cores, 16 threads), shared
+  with other jobs: CPU use averaged 52 % during this run (from 44 % to 60 %).
+  Two other runs, at 95 % and 64 % average CPU use, had higher worst round
+  medians on most rows.
+- Rust 1.100.1, the default `bench` profile (optimized).
+- Code: commit `9e74e3d`.
+
+| Workload | Levels | Unit | OrderBook |
+| --- | ---: | --- | ---: |
+| insert | 200 | order | 217–456 |
+| insert | 2000 | order | 253–393 |
+| cancel | 200 | cancel | 98–210 |
+| cancel | 2000 | cancel | 160–268 |
+| mixed | 200 | op | 128–175 |
+| mixed | 2000 | op | 157–242 |
+| mixed | 20000 | op | 494–659 |
+| sweep | 1000 | level | 223–285 |
+| sweep | 10000 | level | 264–430 |
+
+These are times on one busy machine, not latency or throughput guarantees.
+They include the order-id index and the trade list, and the drop of each
+`MatchResult`. No other order book crate was measured, so they say nothing
+about how this crate compares with others.
+
 ## Storage decision: skip list, BTreeMap or sorted Vec?
 
 Each side of the book keeps its price levels in an ordered index. The crate
@@ -103,8 +142,9 @@ index's time divided by the fastest index's time):
 What this shows:
 
 - The skip list is the slowest index on the deciding workloads in every run
-  (1.16 to 1.41 times slower than BTreeMap), and it is no faster than BTreeMap
-  on any other workload. It does not earn its `unsafe` code, so it is deleted.
+  (1.16 to 1.41 times slower than BTreeMap). By middle round median it is
+  slower than BTreeMap on every row of every run, by 1.03 to 2.12 times. It
+  does not earn its `unsafe` code, so it is deleted.
 - The sorted Vec is faster than BTreeMap on mixed flow, by 1.16 to 1.28 times.
   That is below the rule's 1.25 on at least one deciding workload in every run,
   and the ranges overlap, so the rule picks BTreeMap. The sorted Vec is also

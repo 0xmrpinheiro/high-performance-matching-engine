@@ -1,0 +1,131 @@
+# Architecture
+
+This page explains how the order book is built and why. Each section names
+the files it describes.
+
+## Modules
+
+| File | What it holds |
+| --- | --- |
+| `src/lib.rs` | Crate docs, public re-exports, `#![forbid(unsafe_code)]` |
+| `src/order_book.rs` | `OrderBook`: submit, match, cancel, reduce, read methods |
+| `src/index.rs` | `Levels`: the price levels of one side, in a `BTreeMap` |
+| `src/limit_level.rs` | `LimitLevel`: the queue of orders at one price |
+| `src/order.rs` | `Order`, `MarketOrder`, `TimeInForce` |
+| `src/match_result.rs`, `src/trade.rs` | What a submit returns |
+| `src/error.rs` | `SubmitError`, `ReduceError` |
+| `src/price.rs`, `src/qty.rs`, `src/decimal.rs` | Fixed-point numbers and exact parsing |
+
+Only the types are public. All modules are private (`src/lib.rs`).
+
+## Data
+
+An `OrderBook` (`src/order_book.rs`) has five parts:
+
+- `bids` and `asks`: one `Levels` each (`src/index.rs`). `Levels` is a
+  `BTreeMap` from a sort key to a `LimitLevel`. The key is the price for asks
+  and the bitwise complement of the price for bids, so on both sides the first
+  entry is the best price. One type serves both sides.
+- `orders`: a `HashMap` from order id to the side and price of every resting
+  order. It finds an order's level without a search, and it rejects duplicate
+  ids.
+- `bid_qty` and `ask_qty`: the open quantity of each side, kept up to date on
+  every change, so `side_qty` does not walk the book. They are `u128`, so they
+  cannot overflow.
+- `next_trade_id`: trade ids count up from 1.
+
+A `LimitLevel` (`src/limit_level.rs`) is a `VecDeque<Order>` in arrival order,
+plus its total open quantity as a `u128`.
+
+Prices and quantities (`src/price.rs`, `src/qty.rs`) are `u64` counts of
+`1 / 10^8`. Text parses exactly; floats convert only when the result is
+exact (`src/decimal.rs`).
+
+## Submitting an order
+
+`submit`, `submit_with` and `submit_market` (`src/order_book.rs`) all run the
+same steps:
+
+1. **Check.** Zero quantity, zero limit price and an id that is already
+   resting are errors. Nothing has changed yet, so an error leaves the book as
+   it was (`check`).
+2. **Rules that decide before trading.** A post-only order that would trade is
+   cancelled whole (`marketable`). A fill-or-kill order first adds up the
+   quantity it could take within its limit, walking levels from the best; if
+   that is not enough, it is cancelled whole (`can_fill`).
+3. **Match.** Take the best level on the other side while its price is within
+   the limit (a market order has no limit). Fill its oldest order first
+   (`LimitLevel::fill_front`). A partly filled maker stays at the front of its
+   queue. A filled maker leaves the queue and the id map. An empty level is
+   removed. Each fill becomes a `Trade` with the maker's remaining quantity
+   (`take`).
+4. **Remainder.** Good-till-cancel and post-only orders rest at their limit
+   price, at the back of that level's queue (`rest`). Immediate-or-cancel,
+   fill-or-kill and market orders report it as `cancelled`.
+
+The parts always add up: traded + resting + cancelled = submitted
+(`src/match_result.rs`).
+
+## Cancel, reduce and lookup
+
+`cancel`, `reduce` and `order` (`src/order_book.rs`) look the id up in
+`orders`, go to that level, and scan its queue for the id. `cancel` removes
+the order and, if the level is now empty, the level. `reduce` only lowers the
+quantity, in place, so the order keeps its place in the queue; raising it
+would be unfair to the orders behind it, so it is an error.
+
+## Cost of each operation
+
+L is the number of levels on a side, k the number of orders at one price.
+
+| Operation | Cost |
+| --- | --- |
+| `submit` that rests without trading | O(log L) plus one hash insert |
+| `submit` that trades | O(log L) per level it empties, O(1) per fill |
+| fill-or-kill check | O(levels walked) before matching |
+| `cancel`, `reduce`, `order` | O(log L + k) |
+| `best_bid`, `best_ask` | O(log L) |
+| `depth(side, n)` | O(log L + n) |
+| `level_count`, `side_qty`, `len` | O(1) |
+
+## Why a BTreeMap
+
+The crate started with a hand-written skip list that used raw pointers and
+`unsafe` code. The first README said every `unsafe` block had a safety
+comment (none had) and that the skip list gave the best price in O(log n) (it
+read the first node, which any sorted list does). Before an
+earlier fix (see `CHANGELOG.md`), a bug gave every node height 0, so the skip
+list was a plain linked list.
+
+To decide whether it earned its `unsafe` code, one benchmark ran the same book
+code on the skip list (with its cheap fixes), a `BTreeMap` and a sorted
+`Vec`. The rule was fixed in advance: keep the skip list only if it is clearly
+faster on mixed flow with cancels. It was the slowest of the three on mixed
+flow, and slower than the `BTreeMap` on every workload. The sorted `Vec` was faster than the `BTreeMap` on mixed flow, but not by the
+margin the rule asked for, and it slows down when new levels appear deep in a
+large book. So the `BTreeMap` replaced the skip list, and the crate now
+forbids `unsafe` code. `BENCHMARKS.md` has the rule, the numbers, the commit
+that holds the experiment, and the command to run it again.
+
+A side effect: `OrderBook` is now `Send` and `Sync`, because it holds only
+standard collections (`tests/integration_tests.rs` checks this).
+
+## How it is tested
+
+- `tests/model_tests.rs`: random flows of every order type, cancels, reduces,
+  duplicate ids and invalid orders go to the book and to a naive reference
+  book that keeps all orders in one unsorted list. After every step the
+  outcome, every level, the totals and the touched order must match.
+- `tests/property_tests.rs`: the book never crosses, trades come best price
+  first and within the limit, an error changes nothing, and quantity is
+  conserved across trades, cancels and reduces.
+- `tests/alloc_sweep.rs`: one order that sweeps 1,000 levels makes fewer than
+  20 heap allocations.
+- Unit tests next to the code, and runnable examples in the API docs and the
+  README.
+
+## Not included
+
+There is no persistence, networking, self-trade prevention, risk checking or
+price amendment. Matching is single-threaded: one book is changed by one
+caller at a time.

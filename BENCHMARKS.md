@@ -156,6 +156,22 @@ What this shows:
   instead. Neither uses `unsafe` code, and swapping one for the other changes only
   `src/index.rs`.
 
+### A second set of runs: same verdict
+
+Three more runs of the same command on the same machine, natively (no Docker),
+on 5 December 2026. No other benchmark or build of this project was running,
+but other programs were (CPU use was about 97 % just after the runs), so these
+numbers are provisional too.
+
+| Run | Mixed, 200 levels | Mixed, 2,000 levels | Rule says |
+| --- | --- | --- | --- |
+| 4 | skip list 1.20x slower than BTreeMap; BTreeMap 1.25x slower than sorted Vec | skip list 1.45x; BTreeMap 1.13x | BTreeMap |
+| 5 | skip list 1.20x; BTreeMap 1.22x | skip list 1.49x; BTreeMap 1.20x | BTreeMap |
+| 6 | skip list 1.20x; BTreeMap 1.22x | skip list 1.47x; BTreeMap 1.17x | BTreeMap |
+
+All six runs reach the same verdict. The sorted Vec again misses the rule's
+1.25 on the 2,000-level workload in every run.
+
 ### Run it again
 
 The experiment code is in commit `2686a45` only: later commits deleted the

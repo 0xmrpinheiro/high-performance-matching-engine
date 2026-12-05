@@ -19,7 +19,7 @@ use high_performance_matching_engine::{Order, OrderBook, Price, Qty, Side};
 fn apply(book: &mut OrderBook, op: &Op) {
     match *op {
         Op::Submit(order) => {
-            black_box(book.submit(order));
+            black_box(book.submit(order).expect("valid order"));
         }
         Op::Cancel(id) => {
             black_box(book.cancel(id));
@@ -72,7 +72,7 @@ fn levels_after(case: &Case) -> usize {
     for op in case.setup.iter().chain(&case.timed) {
         apply(&mut book, op);
     }
-    book.bid_levels() + book.ask_levels()
+    book.level_count(Side::Buy) + book.level_count(Side::Sell)
 }
 
 /// xorshift64: deterministic, so every index gets the same orders.

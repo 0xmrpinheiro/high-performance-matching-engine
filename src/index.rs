@@ -44,6 +44,10 @@ impl Levels {
         self.levels.pop_first().map(|(_, level)| level)
     }
 
+    pub(crate) fn get(&self, key: u64) -> Option<&LimitLevel> {
+        self.levels.get(&key)
+    }
+
     pub(crate) fn get_mut(&mut self, key: u64) -> Option<&mut LimitLevel> {
         self.levels.get_mut(&key)
     }
@@ -57,6 +61,11 @@ impl Levels {
 
     pub(crate) fn remove(&mut self, key: u64) -> Option<LimitLevel> {
         self.levels.remove(&key)
+    }
+
+    /// All levels, best price first.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &LimitLevel> {
+        self.levels.values()
     }
 }
 

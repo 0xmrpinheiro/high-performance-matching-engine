@@ -1,0 +1,78 @@
+//! Errors returned by the order book.
+
+use std::error::Error;
+use std::fmt;
+
+use crate::Qty;
+
+/// Why [`OrderBook::submit`](crate::OrderBook::submit) and the other submit
+/// methods refused an order.
+///
+/// The book checks every rule before it changes anything, so after an error
+/// the book is exactly as it was. If an order breaks more than one rule, the
+/// error is the first one in this list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SubmitError {
+    /// The order quantity is zero.
+    ZeroQuantity,
+    /// The limit price is zero. Use [`OrderBook::submit_market`](crate::OrderBook::submit_market)
+    /// to trade at any price.
+    ZeroPrice,
+    /// An order with this id is already resting in the book.
+    DuplicateOrderId(u64),
+}
+
+impl fmt::Display for SubmitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SubmitError::ZeroQuantity => f.write_str("order quantity is zero"),
+            SubmitError::ZeroPrice => f.write_str("limit price is zero"),
+            SubmitError::DuplicateOrderId(id) => {
+                write!(f, "an order with id {id} is already resting in the book")
+            }
+        }
+    }
+}
+
+impl Error for SubmitError {}
+
+/// Why [`OrderBook::reduce`](crate::OrderBook::reduce) refused a change.
+///
+/// After an error the book is exactly as it was. If a request breaks more than
+/// one rule, the error is the first one in this list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReduceError {
+    /// No order with this id is resting in the book. It may have been filled
+    /// or cancelled.
+    UnknownOrder(u64),
+    /// The new quantity is zero. Use [`OrderBook::cancel`](crate::OrderBook::cancel)
+    /// to remove an order.
+    ZeroQuantity,
+    /// The new quantity is not smaller than the open quantity. An order can
+    /// only shrink: growing it would have to move it to the back of its queue.
+    NotSmaller {
+        /// Open quantity of the resting order.
+        open: Qty,
+        /// The quantity that was asked for.
+        requested: Qty,
+    },
+}
+
+impl fmt::Display for ReduceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ReduceError::UnknownOrder(id) => write!(f, "no order with id {id} is resting"),
+            ReduceError::ZeroQuantity => f.write_str("new quantity is zero; cancel instead"),
+            ReduceError::NotSmaller { open, requested } => write!(
+                f,
+                "new quantity {} is not smaller than the open quantity {}",
+                requested.inner(),
+                open.inner()
+            ),
+        }
+    }
+}
+
+impl Error for ReduceError {}

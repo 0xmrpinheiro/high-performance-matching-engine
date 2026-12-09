@@ -26,6 +26,11 @@ pub struct Order {
     /// order takes part in as taker. The book never reads it: priority at a
     /// price is the order in which orders reached the book.
     pub timestamp: u64,
+    /// Who placed the order, for self-trade prevention. Two orders with the
+    /// same owner never trade with each other: the book's
+    /// [`SelfTradePrevention`](crate::SelfTradePrevention) rule decides what
+    /// happens instead. An order without an owner (`None`) is never checked.
+    pub owner: Option<u64>,
 }
 
 /// A market order: buy or sell up to `qty` at whatever prices the book offers.
@@ -42,6 +47,7 @@ pub struct Order {
 ///     side: Side::Sell,
 ///     qty: "2".parse().unwrap(),
 ///     timestamp: 0,
+///     owner: None,
 /// };
 /// // An empty book fills nothing: all of it is cancelled.
 /// assert_eq!(book.submit_market(order).unwrap().cancelled, order.qty);
@@ -57,6 +63,9 @@ pub struct MarketOrder {
     pub qty: Qty,
     /// Caller-chosen value copied into the trades. The book never reads it.
     pub timestamp: u64,
+    /// Who placed the order, for self-trade prevention, as in
+    /// [`Order::owner`]. `None` is never checked.
+    pub owner: Option<u64>,
 }
 
 /// What a limit order does with the part it cannot fill at once.
@@ -75,6 +84,7 @@ pub struct MarketOrder {
 ///     price: "100".parse().unwrap(),
 ///     qty: "1".parse().unwrap(),
 ///     timestamp: 0,
+///     owner: None,
 /// };
 /// // Nothing to trade with: an immediate-or-cancel order is cancelled whole.
 /// let result = book.submit_with(order, TimeInForce::ImmediateOrCancel).unwrap();

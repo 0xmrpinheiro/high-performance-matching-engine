@@ -22,6 +22,7 @@ use crate::Qty;
 ///     price: "100".parse().unwrap(),
 ///     qty: Qty::new(0),
 ///     timestamp: 0,
+///     owner: None,
 /// };
 /// let err = book.submit(order).unwrap_err();
 /// assert_eq!(err, SubmitError::ZeroQuantity);

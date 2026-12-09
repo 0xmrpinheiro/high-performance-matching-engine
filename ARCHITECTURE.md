@@ -12,6 +12,7 @@ the files it describes.
 | `src/index.rs` | `Levels`: the price levels of one side, in a `BTreeMap` |
 | `src/limit_level.rs` | `LimitLevel` and `Queues`: the queue of orders at each price |
 | `src/order.rs` | `Order`, `MarketOrder`, `TimeInForce` |
+| `src/self_trade.rs` | `SelfTradePrevention`: what the book cancels instead of a self-trade |
 | `src/match_result.rs`, `src/trade.rs` | What a submit returns |
 | `src/error.rs` | `SubmitError`, `ReduceError` |
 | `src/price.rs`, `src/qty.rs`, `src/decimal.rs` | Fixed-point numbers and exact parsing |
@@ -38,6 +39,8 @@ An `OrderBook` (`src/order_book.rs`) has these parts:
   every change, so `side_qty` does not walk the book. They are `u128`, so they
   cannot overflow.
 - `next_trade_id`: trade ids count up from 1.
+- `self_trade`: the `SelfTradePrevention` rule, chosen when the book is
+  created (`src/self_trade.rs`).
 
 A `LimitLevel` (`src/limit_level.rs`) holds the first and last slot of its
 list, the number of orders, and their total open quantity as a `u128`.
@@ -57,13 +60,22 @@ same steps:
 2. **Rules that decide before trading.** A post-only order that would trade is
    cancelled whole (`marketable`). A fill-or-kill order first adds up the
    quantity it could take within its limit, walking levels from the best; if
-   that is not enough, it is cancelled whole (`can_fill`).
+   that is not enough, it is cancelled whole (`can_fill`). For an order with
+   an owner the check walks the orders themselves, oldest first at each
+   price: orders of the same owner do not count, and under `CancelTaker` or
+   `CancelBoth` the walk fails at the first one, because matching would stop
+   there.
 3. **Match.** Take the best level on the other side while its price is within
    the limit (a market order has no limit). Fill its oldest order first
    (`LimitLevel::fill_front`). A partly filled maker stays at the front of its
    queue. A filled maker leaves the queue and the id map. An empty level is
    removed. Each fill becomes a `Trade` with the maker's remaining quantity
-   (`take`).
+   (`take`). Before each fill, if the oldest order and the incoming order
+   have the same owner, the self-trade rule acts instead: `CancelMaker` and
+   `CancelBoth` remove the resting order and report it in `cancelled_makers`;
+   `CancelTaker` and `CancelBoth` cancel what is left of the incoming order,
+   report it in `cancelled` and `self_trade_cancelled`, and stop matching.
+   Orders without an owner skip the comparison.
 4. **Remainder.** Good-till-cancel and post-only orders rest at their limit
    price, at the back of that level's queue (`rest`). Immediate-or-cancel,
    fill-or-kill and market orders report it as `cancelled`.
@@ -88,7 +100,7 @@ L is the number of levels on a side, k the number of orders at one price.
 | --- | --- |
 | `submit` that rests without trading | O(log L) plus one hash insert |
 | `submit` that trades | O(log L) per level it empties, O(1) per fill |
-| fill-or-kill check | O(levels walked) before matching |
+| fill-or-kill check | O(levels walked) before matching; O(orders walked) for an order with an owner |
 | `cancel`, `reduce` | O(log L) |
 | `order` | O(1) |
 | `best_bid`, `best_ask` | O(log L) |
@@ -120,12 +132,15 @@ standard collections (`tests/integration_tests.rs` checks this).
 ## How it is tested
 
 - `tests/model_tests.rs`: random flows of every order type, cancels, reduces,
-  duplicate ids and invalid orders go to the book and to a naive reference
-  book that keeps all orders in one unsorted list. After every step the
-  outcome, every level, the totals and the touched order must match.
+  duplicate ids, invalid orders and orders from a few owners go to the book
+  and to a naive reference book that keeps all orders in one unsorted list,
+  under each self-trade rule. The reference decides a fill-or-kill order by
+  running it on a copy of itself. After every step the outcome, every level,
+  the totals and the touched order must match.
 - `tests/property_tests.rs`: the book never crosses, trades come best price
-  first and within the limit, an error changes nothing, and quantity is
-  conserved across trades, cancels and reduces.
+  first and within the limit, an error changes nothing, no owner trades with
+  itself, and quantity is conserved across trades, cancels, reduces and
+  self-trade cancels.
 - `tests/alloc_sweep.rs`: one order that sweeps 1,000 levels makes fewer than
   20 heap allocations.
 - `tests/queue_depth.rs`: `cancel`, `reduce` and `order` take as long on the
@@ -135,6 +150,5 @@ standard collections (`tests/integration_tests.rs` checks this).
 
 ## Not included
 
-There is no persistence, networking, self-trade prevention, risk checking or
-price amendment. Matching is single-threaded: one book is changed by one
+There is no persistence, networking, risk checking or price amendment. Matching is single-threaded: one book is changed by one
 caller at a time.

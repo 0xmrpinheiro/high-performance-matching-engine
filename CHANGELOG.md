@@ -5,8 +5,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added
+
+- Optional self-trade prevention. `Order` and `MarketOrder` have an `owner`.
+  When an order reaches a resting order with the same owner, the book's
+  `SelfTradePrevention` rule cancels what is left of the incoming order
+  (`CancelTaker`, the default), the resting order (`CancelMaker`), or both
+  (`CancelBoth`), instead of letting them trade. Choose the rule with
+  `OrderBook::with_self_trade_prevention`. `MatchResult::self_trade_cancelled`
+  and `MatchResult::cancelled_makers` report what it cancelled. Orders without
+  an owner are never checked. The model test's reference book follows the same
+  rules.
+
 ### Changed
 
+- **Breaking:** `Order` and `MarketOrder` have a new public field,
+  `owner: Option<u64>`, so code that builds them with a struct literal must set
+  it. `owner: None` keeps the old behaviour.
 - `cancel`, `reduce` and `order` no longer scan the queue at the order's price.
   Each resting order sits in a slot of one slab, the orders at a price are a
   linked list through their slots, and the id map holds each order's slot.

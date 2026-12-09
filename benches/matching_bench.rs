@@ -109,6 +109,7 @@ fn order(id: u64, side: Side, price: u64, qty: u64) -> Order {
         price: Price::new(price),
         qty: Qty::new(qty),
         timestamp: id,
+        owner: None,
     }
 }
 

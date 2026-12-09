@@ -6,7 +6,8 @@
 
 An in-memory Rust limit order book with **price-time priority** and partial fills.
 It can cancel, reduce and look up resting orders, report the depth of each
-side, and take immediate-or-cancel, fill-or-kill, post-only and market orders.
+side, take immediate-or-cancel, fill-or-kill, post-only and market orders, and
+stop an owner's orders from trading with each other.
 Run the demo to see two orders at the same price and verify that the first order
 keeps its place after a partial fill. The library has no runtime dependencies.
 
@@ -51,6 +52,11 @@ Remaining book quantity: 65
   reports its trades, the part that rests and the part that was cancelled.
 - Resting orders can be cancelled, reduced and looked up by id. An id must not
   match an order that is already resting.
+- Self-trade prevention: an order can name its `owner`. When it reaches a
+  resting order with the same owner, the book's `SelfTradePrevention` rule
+  cancels the rest of the incoming order (the default), the resting order, or
+  both, instead of letting them trade. The result reports what it cancelled.
+  Orders without an owner are never checked.
 - Invalid requests (zero quantity, zero price, an id already resting, an
   increase through `reduce`) return an error and leave the book unchanged.
 - Read the book with `best_bid`, `best_ask`, `depth`, `level_count` and
@@ -88,6 +94,7 @@ fn order(id: u64, side: Side, price: &str, qty: &str) -> Order {
         price: price.parse().unwrap(),
         qty: qty.parse().unwrap(),
         timestamp: id,
+        owner: None,
     }
 }
 
@@ -148,8 +155,7 @@ It is:
 
 It is not:
 
-- An exchange. There is no networking, persistence, self-trade prevention or
-  risk checking.
+- An exchange. There is no networking, persistence or risk checking.
 - Able to amend a price or raise a quantity. Cancel and submit a new order
   instead.
 
@@ -180,16 +186,17 @@ crate is faster than others.
 
 Planned work is tracked as issues in the
 [v0.2.0 milestone](https://github.com/0xmrpinheiro/high-performance-matching-engine/milestone/1):
-optional self-trade prevention, an atomic amend, and firmer benchmark numbers.
+an atomic amend and firmer benchmark numbers.
 To suggest something else, [open an issue](https://github.com/0xmrpinheiro/high-performance-matching-engine/issues/new).
 
 ## Tests and source
 
 - [`src/order_book.rs`](src/order_book.rs) — submission, matching, cancel, reduce and the read methods
 - [`src/index.rs`](src/index.rs) — the ordered index of price levels
+- [`src/self_trade.rs`](src/self_trade.rs) — the self-trade prevention rules
 - [`tests/integration_tests.rs`](tests/integration_tests.rs) — partial-fill and FIFO regressions
-- [`tests/model_tests.rs`](tests/model_tests.rs) — random flows of every order type, cancels and reduces, compared step by step with a simple reference book
-- [`tests/property_tests.rs`](tests/property_tests.rs) — no crossed book, trade price order, errors change nothing, and quantity conservation: `resting + 2 × traded + cancelled + reduced = submitted`
+- [`tests/model_tests.rs`](tests/model_tests.rs) — random flows of every order type, cancels, reduces and orders from a few owners under each self-trade rule, compared step by step with a simple reference book
+- [`tests/property_tests.rs`](tests/property_tests.rs) — no crossed book, trade price order, errors change nothing, no owner trades with itself, and quantity conservation: `resting + 2 × traded + cancelled + reduced = submitted`
 - [`tests/alloc_sweep.rs`](tests/alloc_sweep.rs) — one sweep of 1,000 levels makes fewer than 20 heap allocations
 - [`tests/queue_depth.rs`](tests/queue_depth.rs) — cancel, reduce and lookup take as long at the back of a 20,000-order queue as in a queue of 2
 

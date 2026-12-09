@@ -87,6 +87,24 @@ impl Queues {
         &self.slots[slot].order
     }
 
+    /// The slot of the oldest order at `level`, or `None` if it has none.
+    pub(crate) fn front(&self, level: &LimitLevel) -> Option<usize> {
+        (level.head != NIL).then_some(level.head)
+    }
+
+    /// The orders at `level`, oldest first.
+    pub(crate) fn iter<'a>(&'a self, level: &LimitLevel) -> impl Iterator<Item = &'a Order> {
+        let mut slot = level.head;
+        std::iter::from_fn(move || {
+            if slot == NIL {
+                return None;
+            }
+            let current = &self.slots[slot];
+            slot = current.next;
+            Some(&current.order)
+        })
+    }
+
     /// Adds an order at the back of `level`'s queue and returns its slot.
     pub(crate) fn push_back(&mut self, level: &mut LimitLevel, order: Order) -> usize {
         let new = Slot {
@@ -179,6 +197,7 @@ mod tests {
             price: Price::new(100),
             qty: Qty::new(qty),
             timestamp: 0,
+            owner: None,
         }
     }
 
@@ -236,6 +255,30 @@ mod tests {
         assert_eq!(ids(&queues, &level), [] as [u64; 0]);
         queues.push_back(&mut level, order(7, 7));
         assert_eq!(ids(&queues, &level), [7]);
+    }
+
+    #[test]
+    fn front_and_iter_follow_the_queue() {
+        let mut queues = Queues::default();
+        let mut level = LimitLevel::new(Price::new(100));
+        let mut other = LimitLevel::new(Price::new(101));
+        assert_eq!(queues.front(&level), None);
+        assert_eq!(queues.iter(&level).count(), 0);
+
+        let slots: Vec<usize> = (1..=4)
+            .map(|id| queues.push_back(&mut level, order(id, id)))
+            .collect();
+        queues.push_back(&mut other, order(9, 9));
+        queues.remove(&mut level, slots[2]);
+        let listed: Vec<u64> = queues.iter(&level).map(|o| o.id).collect();
+        assert_eq!(listed, ids(&queues, &level));
+        assert_eq!(listed, [1, 2, 4]);
+        assert_eq!(queues.front(&level), Some(slots[0]));
+
+        queues.remove(&mut level, slots[0]);
+        assert_eq!(queues.front(&level), Some(slots[1]));
+        let other_ids: Vec<u64> = queues.iter(&other).map(|o| o.id).collect();
+        assert_eq!(other_ids, [9]);
     }
 
     #[test]

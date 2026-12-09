@@ -3,21 +3,30 @@
 //! The reference keeps every resting order in one unsorted list with an arrival
 //! number and scans all of it for each fill, so it shares no data structure
 //! with the real book. Random flows mix every order type with cancels, reduces,
-//! duplicate ids and invalid orders. After every step the test compares the
-//! outcome and the whole visible state of both books.
+//! duplicate ids, invalid orders and orders from a few owners, under each
+//! self-trade prevention rule. After every step the test compares the outcome
+//! and the whole visible state of both books.
 
 use high_performance_matching_engine::{
-    Level, MarketOrder, MatchResult, Order, OrderBook, Price, Qty, ReduceError, Side, SubmitError,
-    TimeInForce,
+    Level, MarketOrder, MatchResult, Order, OrderBook, Price, Qty, ReduceError,
+    SelfTradePrevention, Side, SubmitError, TimeInForce,
 };
 use proptest::prelude::*;
 
 /// (trade_id, maker_id, taker_id, taker_side, price, qty, maker_remaining, timestamp)
 type Fill = (u64, u64, u64, Side, u64, u64, u64, u64);
-/// (id, side, price, qty, timestamp)
-type Rest = (u64, Side, u64, u64, u64);
-/// Fills, resting part and cancelled quantity of one accepted order.
-type Accepted = (Vec<Fill>, Option<Rest>, u64);
+/// (id, side, price, qty, timestamp, owner)
+type Rest = (u64, Side, u64, u64, u64, Option<u64>);
+
+/// What one accepted order did.
+#[derive(Debug, Default, PartialEq)]
+struct Accepted {
+    fills: Vec<Fill>,
+    resting: Option<Rest>,
+    cancelled: u64,
+    self_trade_cancelled: u64,
+    cancelled_makers: Vec<Rest>,
+}
 
 #[derive(Debug, Clone, Copy)]
 enum Kind {
@@ -34,6 +43,7 @@ enum Op {
         price: u64,
         qty: u64,
         timestamp: u64,
+        owner: Option<u64>,
     },
     Cancel(u64),
     Reduce(u64, u64),
@@ -46,19 +56,39 @@ enum Outcome {
     Reduced(Result<Rest, ReduceError>),
 }
 
+#[derive(Clone)]
 struct Resting {
     arrival: u64,
     order: Rest,
 }
 
-#[derive(Default)]
+#[derive(Clone)]
 struct ReferenceBook {
+    rule: SelfTradePrevention,
     resting: Vec<Resting>,
     arrivals: u64,
     trades: u64,
 }
 
+/// What a taker did in [`ReferenceBook::take`].
+struct Taken {
+    fills: Vec<Fill>,
+    left: u64,
+    /// Self-trade prevention cancelled `left`.
+    stopped: bool,
+    cancelled_makers: Vec<Rest>,
+}
+
 impl ReferenceBook {
+    fn new(rule: SelfTradePrevention) -> Self {
+        Self {
+            rule,
+            resting: Vec::new(),
+            arrivals: 0,
+            trades: 0,
+        }
+    }
+
     fn position(&self, id: u64) -> Option<usize> {
         self.resting.iter().position(|r| r.order.0 == id)
     }
@@ -77,7 +107,7 @@ impl ReferenceBook {
     fn next_maker(&self, taker: Side, limit: Option<u64>) -> Option<usize> {
         let mut best: Option<usize> = None;
         for (i, candidate) in self.resting.iter().enumerate() {
-            let (_, side, price, _, _) = candidate.order;
+            let (_, side, price, _, _, _) = candidate.order;
             if side == taker || !Self::acceptable(taker, limit, price) {
                 continue;
             }
@@ -101,6 +131,71 @@ impl ReferenceBook {
         best
     }
 
+    /// Trades a taker against the best makers, one at a time, until it is
+    /// filled, runs out of makers within its limit, or self-trade prevention
+    /// stops it.
+    #[allow(clippy::too_many_arguments)]
+    fn take(
+        &mut self,
+        id: u64,
+        side: Side,
+        limit: Option<u64>,
+        qty: u64,
+        timestamp: u64,
+        owner: Option<u64>,
+    ) -> Taken {
+        let mut taken = Taken {
+            fills: Vec::new(),
+            left: qty,
+            stopped: false,
+            cancelled_makers: Vec::new(),
+        };
+        while taken.left > 0 {
+            let Some(i) = self.next_maker(side, limit) else {
+                break;
+            };
+            let (maker_id, _, maker_price, available, _, maker_owner) = self.resting[i].order;
+            if owner.is_some() && maker_owner == owner {
+                let (cancel_maker, stop) = match self.rule {
+                    SelfTradePrevention::CancelTaker => (false, true),
+                    SelfTradePrevention::CancelMaker => (true, false),
+                    SelfTradePrevention::CancelBoth => (true, true),
+                    rule => panic!("no reference for {rule:?}"),
+                };
+                if cancel_maker {
+                    taken
+                        .cancelled_makers
+                        .push(self.resting.swap_remove(i).order);
+                }
+                if stop {
+                    taken.stopped = true;
+                    break;
+                }
+                continue;
+            }
+            let fill = taken.left.min(available);
+            self.trades += 1;
+            taken.fills.push((
+                self.trades,
+                maker_id,
+                id,
+                side,
+                maker_price,
+                fill,
+                available - fill,
+                timestamp,
+            ));
+            taken.left -= fill;
+            if fill == available {
+                self.resting.swap_remove(i);
+            } else {
+                self.resting[i].order.3 -= fill;
+            }
+        }
+        taken
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn submit(
         &mut self,
         id: u64,
@@ -109,6 +204,7 @@ impl ReferenceBook {
         price: u64,
         qty: u64,
         timestamp: u64,
+        owner: Option<u64>,
     ) -> Result<Accepted, SubmitError> {
         let limit = match kind {
             Kind::Limit(_) => Some(price),
@@ -125,62 +221,46 @@ impl ReferenceBook {
         }
         let refuse = match kind {
             Kind::Limit(TimeInForce::PostOnly) => self.next_maker(side, limit).is_some(),
+            // Run it on a copy as if it were immediate-or-cancel; go ahead
+            // only if that fills it whole.
             Kind::Limit(TimeInForce::FillOrKill) => {
-                let available: u128 = self
-                    .resting
-                    .iter()
-                    .filter(|r| r.order.1 != side && Self::acceptable(side, limit, r.order.2))
-                    .map(|r| u128::from(r.order.3))
-                    .sum();
-                available < u128::from(qty)
+                let mut copy = self.clone();
+                copy.take(id, side, limit, qty, timestamp, owner).left > 0
             }
             _ => false,
         };
         if refuse {
-            return Ok((Vec::new(), None, qty));
+            return Ok(Accepted {
+                cancelled: qty,
+                ..Accepted::default()
+            });
         }
 
-        let mut left = qty;
-        let mut fills = Vec::new();
-        while left > 0 {
-            let Some(i) = self.next_maker(side, limit) else {
-                break;
-            };
-            let (maker_id, _, maker_price, available, _) = self.resting[i].order;
-            let fill = left.min(available);
-            self.trades += 1;
-            fills.push((
-                self.trades,
-                maker_id,
-                id,
-                side,
-                maker_price,
-                fill,
-                available - fill,
-                timestamp,
-            ));
-            left -= fill;
-            if fill == available {
-                self.resting.swap_remove(i);
-            } else {
-                self.resting[i].order.3 -= fill;
+        let taken = self.take(id, side, limit, qty, timestamp, owner);
+        let mut accepted = Accepted {
+            fills: taken.fills,
+            cancelled_makers: taken.cancelled_makers,
+            ..Accepted::default()
+        };
+        let left = taken.left;
+        if taken.stopped {
+            accepted.cancelled = left;
+            accepted.self_trade_cancelled = left;
+        } else if left > 0 {
+            match kind {
+                Kind::Limit(TimeInForce::GoodTillCancel | TimeInForce::PostOnly) => {
+                    let order = (id, side, price, left, timestamp, owner);
+                    self.arrivals += 1;
+                    self.resting.push(Resting {
+                        arrival: self.arrivals,
+                        order,
+                    });
+                    accepted.resting = Some(order);
+                }
+                _ => accepted.cancelled = left,
             }
         }
-        if left == 0 {
-            return Ok((fills, None, 0));
-        }
-        match kind {
-            Kind::Limit(TimeInForce::GoodTillCancel | TimeInForce::PostOnly) => {
-                let order = (id, side, price, left, timestamp);
-                self.arrivals += 1;
-                self.resting.push(Resting {
-                    arrival: self.arrivals,
-                    order,
-                });
-                Ok((fills, Some(order), 0))
-            }
-            _ => Ok((fills, None, left)),
-        }
+        Ok(accepted)
     }
 
     fn cancel(&mut self, id: u64) -> Option<Rest> {
@@ -213,7 +293,8 @@ impl ReferenceBook {
                 price,
                 qty,
                 timestamp,
-            } => Outcome::Submitted(self.submit(id, side, kind, price, qty, timestamp)),
+                owner,
+            } => Outcome::Submitted(self.submit(id, side, kind, price, qty, timestamp, owner)),
             Op::Cancel(id) => Outcome::Cancelled(self.cancel(id)),
             Op::Reduce(id, qty) => Outcome::Reduced(self.reduce(id, qty)),
         }
@@ -252,6 +333,7 @@ fn rest_of(order: &Order) -> Rest {
         order.price.inner(),
         order.qty.inner(),
         order.timestamp,
+        order.owner,
     )
 }
 
@@ -272,11 +354,13 @@ fn accepted(result: MatchResult) -> Accepted {
             )
         })
         .collect();
-    (
+    Accepted {
         fills,
-        result.resting.as_ref().map(rest_of),
-        result.cancelled.inner(),
-    )
+        resting: result.resting.as_ref().map(rest_of),
+        cancelled: result.cancelled.inner(),
+        self_trade_cancelled: result.self_trade_cancelled.inner(),
+        cancelled_makers: result.cancelled_makers.iter().map(rest_of).collect(),
+    }
 }
 
 fn apply(book: &mut OrderBook, op: Op) -> Outcome {
@@ -288,6 +372,7 @@ fn apply(book: &mut OrderBook, op: Op) -> Outcome {
             price,
             qty,
             timestamp,
+            owner,
         } => {
             let qty = Qty::new(qty);
             let result = match kind {
@@ -298,6 +383,7 @@ fn apply(book: &mut OrderBook, op: Op) -> Outcome {
                         price: Price::new(price),
                         qty,
                         timestamp,
+                        owner,
                     };
                     book.submit_with(order, tif)
                 }
@@ -306,6 +392,7 @@ fn apply(book: &mut OrderBook, op: Op) -> Outcome {
                     side,
                     qty,
                     timestamp,
+                    owner,
                 }),
             };
             Outcome::Submitted(result.map(accepted))
@@ -356,8 +443,9 @@ fn step(book: &mut OrderBook, reference: &mut ReferenceBook, op: Op) -> Result<(
     Ok(())
 }
 
-/// One random step: (action, is_buy, price, qty, time in force, pick, timestamp, zero price).
-type Step = (u8, bool, u64, u64, u8, u64, u64, bool);
+/// One random step: (action, is_buy, price, qty, time in force, pick,
+/// timestamp, zero price, owner).
+type Step = (u8, bool, u64, u64, u8, u64, u64, bool, Option<u64>);
 
 /// Timestamps are random on purpose: priority is arrival order, so they must
 /// not influence matching.
@@ -375,18 +463,31 @@ fn flow(
             any::<u64>(),
             any::<u64>(),
             prop::bool::weighted(0.02),
+            prop::option::of(1..=3u64),
         ),
         1..400,
     )
 }
 
-fn check(steps: Vec<Step>, drain_sizes: Vec<u64>) -> Result<(), TestCaseError> {
-    let mut book = OrderBook::new();
-    let mut reference = ReferenceBook::default();
+fn rule() -> impl Strategy<Value = SelfTradePrevention> {
+    prop_oneof![
+        Just(SelfTradePrevention::CancelTaker),
+        Just(SelfTradePrevention::CancelMaker),
+        Just(SelfTradePrevention::CancelBoth),
+    ]
+}
+
+fn check(
+    steps: Vec<Step>,
+    drain_sizes: Vec<u64>,
+    rule: SelfTradePrevention,
+) -> Result<(), TestCaseError> {
+    let mut book = OrderBook::with_self_trade_prevention(rule);
+    let mut reference = ReferenceBook::new(rule);
     let mut used: Vec<u64> = Vec::new();
     let mut next_id = 0;
 
-    for (action, is_buy, price, qty, tif, pick, timestamp, zero_price) in steps {
+    for (action, is_buy, price, qty, tif, pick, timestamp, zero_price, owner) in steps {
         let side = if is_buy { Side::Buy } else { Side::Sell };
         let earlier = (!used.is_empty()).then(|| used[(pick % used.len() as u64) as usize]);
         let tif = match tif {
@@ -405,6 +506,7 @@ fn check(steps: Vec<Step>, drain_sizes: Vec<u64>) -> Result<(), TestCaseError> {
                 price,
                 qty,
                 timestamp,
+                owner,
             },
             _ => {
                 next_id += 1;
@@ -422,6 +524,7 @@ fn check(steps: Vec<Step>, drain_sizes: Vec<u64>) -> Result<(), TestCaseError> {
                     price,
                     qty,
                     timestamp,
+                    owner,
                 }
             }
         };
@@ -429,7 +532,7 @@ fn check(steps: Vec<Step>, drain_sizes: Vec<u64>) -> Result<(), TestCaseError> {
     }
 
     // Empty both sides with market orders in small pieces so every queue is
-    // checked to its end.
+    // checked to its end. They have no owner, so nothing stops them.
     let mut sizes = drain_sizes.into_iter().cycle();
     for taker in [Side::Buy, Side::Sell] {
         while reference.resting.iter().any(|r| r.order.1 != taker) {
@@ -441,6 +544,7 @@ fn check(steps: Vec<Step>, drain_sizes: Vec<u64>) -> Result<(), TestCaseError> {
                 price: 0,
                 qty: sizes.next().unwrap(),
                 timestamp: next_id,
+                owner: None,
             };
             step(&mut book, &mut reference, op)?;
         }
@@ -455,8 +559,9 @@ proptest! {
     fn prop_matches_reference_narrow_band(
         steps in flow(95..=105, 0..=100),
         drain_sizes in prop::collection::vec(1..=150u64, 1..20),
+        rule in rule(),
     ) {
-        check(steps, drain_sizes)?;
+        check(steps, drain_sizes, rule)?;
     }
 
     /// Many price levels: short queues and frequent level changes.
@@ -464,8 +569,9 @@ proptest! {
     fn prop_matches_reference_wide_band(
         steps in flow(1..=5000, 0..=100),
         drain_sizes in prop::collection::vec(1..=150u64, 1..20),
+        rule in rule(),
     ) {
-        check(steps, drain_sizes)?;
+        check(steps, drain_sizes, rule)?;
     }
 
     /// Prices and quantities as large as real scaled ones.
@@ -473,30 +579,42 @@ proptest! {
     fn prop_matches_reference_large_numbers(
         steps in flow(1..=1 << 45, 0..=1 << 50),
         drain_sizes in prop::collection::vec(1 << 45..=1u64 << 50, 1..20),
+        rule in rule(),
     ) {
-        check(steps, drain_sizes)?;
+        check(steps, drain_sizes, rule)?;
     }
 }
 
-/// Queues and level counts that random flow rarely reaches.
+/// Queues and level counts that random flow rarely reaches. Every fifth order
+/// in the long queue has the sweep's owner, so each rule runs into it.
 #[test]
 fn deep_book_matches_reference() {
-    for taker_buys in [true, false] {
-        let rest = !taker_buys;
-        // Action 0 is a new good-till-cancel limit order (time in force 0).
-        let queue = (0..300).map(|i| (0, rest, 1000, i % 7 + 1, 0, 0, i, false));
-        let levels = (0..700).map(|i| (0, rest, 1001 + i * 37 % 700, 5, 0, 0, i, false));
-        let sweep = [(
-            0,
-            taker_buys,
-            if taker_buys { 1500 } else { 1200 },
-            2500,
-            0,
-            0,
-            0,
-            false,
-        )];
-        let steps = queue.chain(levels).chain(sweep).collect();
-        check(steps, vec![3, 1, 40]).unwrap();
+    for rule in [
+        SelfTradePrevention::CancelTaker,
+        SelfTradePrevention::CancelMaker,
+        SelfTradePrevention::CancelBoth,
+    ] {
+        for taker_buys in [true, false] {
+            let rest = !taker_buys;
+            // Action 0 is a new good-till-cancel limit order (time in force 0).
+            let queue = (0..300).map(|i| {
+                let owner = (i % 5 == 4).then_some(1);
+                (0, rest, 1000, i % 7 + 1, 0, 0, i, false, owner)
+            });
+            let levels = (0..700).map(|i| (0, rest, 1001 + i * 37 % 700, 5, 0, 0, i, false, None));
+            let sweep = [(
+                0,
+                taker_buys,
+                if taker_buys { 1500 } else { 1200 },
+                2500,
+                0,
+                0,
+                0,
+                false,
+                Some(1),
+            )];
+            let steps = queue.chain(levels).chain(sweep).collect();
+            check(steps, vec![3, 1, 40], rule).unwrap();
+        }
     }
 }

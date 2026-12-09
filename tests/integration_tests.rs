@@ -11,6 +11,7 @@ fn make_order(id: u64, side: Side, price: u64, qty: u64, timestamp: u64) -> Orde
         price: Price::new(price),
         qty: Qty::new(qty),
         timestamp,
+        owner: None,
     }
 }
 

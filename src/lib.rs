@@ -10,6 +10,9 @@
 //!   return a [`SubmitError`] and change nothing.
 //! - Change resting orders with [`OrderBook::cancel`] and [`OrderBook::reduce`],
 //!   and look one up with [`OrderBook::order`].
+//! - Give orders an [`owner`](Order::owner) so that an owner never trades with
+//!   itself. The book's [`SelfTradePrevention`] rule says what it cancels
+//!   instead; choose it with [`OrderBook::with_self_trade_prevention`].
 //! - Read the book with [`OrderBook::best_bid`], [`OrderBook::best_ask`],
 //!   [`OrderBook::depth`], [`OrderBook::level_count`] and [`OrderBook::side_qty`].
 //!
@@ -31,6 +34,7 @@
 //!     price: "100.50".parse::<Price>().unwrap(),
 //!     qty: "2".parse::<Qty>().unwrap(),
 //!     timestamp: 1,
+//!     owner: None,
 //! };
 //! let result = book.submit(ask).unwrap();
 //! assert!(result.trades.is_empty());
@@ -43,6 +47,7 @@
 //!     price: "100.50".parse().unwrap(),
 //!     qty: "1.5".parse().unwrap(),
 //!     timestamp: 2,
+//!     owner: None,
 //! };
 //! let result = book.submit(bid).unwrap();
 //! assert_eq!(result.trades.len(), 1);
@@ -61,8 +66,7 @@
 //! # Scope
 //!
 //! The book keeps everything in memory and matches one order at a time. It has
-//! no persistence, networking, self-trade prevention or risk checks. It is not
-//! an exchange.
+//! no persistence, networking or risk checks. It is not an exchange.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -76,6 +80,7 @@ mod order;
 mod order_book;
 mod price;
 mod qty;
+mod self_trade;
 mod side;
 mod trade;
 
@@ -86,6 +91,7 @@ pub use order::{MarketOrder, Order, TimeInForce};
 pub use order_book::{Level, OrderBook};
 pub use price::Price;
 pub use qty::Qty;
+pub use self_trade::SelfTradePrevention;
 pub use side::Side;
 pub use trade::Trade;
 

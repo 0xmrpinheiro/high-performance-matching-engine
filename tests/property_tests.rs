@@ -1,7 +1,9 @@
 //! Invariants that must hold after every operation, for every order type.
 
+use std::collections::HashMap;
+
 use high_performance_matching_engine::{
-    Level, MarketOrder, Order, OrderBook, Price, Qty, Side, TimeInForce,
+    Level, MarketOrder, Order, OrderBook, Price, Qty, SelfTradePrevention, Side, TimeInForce,
 };
 use proptest::prelude::*;
 
@@ -22,21 +24,41 @@ fn tif() -> impl Strategy<Value = TimeInForce> {
     ]
 }
 
+fn rule() -> impl Strategy<Value = SelfTradePrevention> {
+    prop_oneof![
+        Just(SelfTradePrevention::CancelTaker),
+        Just(SelfTradePrevention::CancelMaker),
+        Just(SelfTradePrevention::CancelBoth),
+    ]
+}
+
 /// Random operations. Orders get ids 1, 2, 3, ... in order; cancels and
 /// reduces name a random id up to 60, so they hit resting, filled and unknown
-/// orders. Zero prices and quantities appear too, and must be refused.
+/// orders. Zero prices and quantities appear too, and must be refused. Half
+/// the orders have one of three owners.
 fn ops() -> impl Strategy<Value = Vec<Op>> {
     let side = any::<bool>().prop_map(|buy| if buy { Side::Buy } else { Side::Sell });
+    let owner = prop::option::of(1..=3u64);
     let op = prop_oneof![
-        6 => (side.clone(), 0..1000u64, 0..1000u64, tif()).prop_map(|(side, price, qty, tif)| {
-            let order = Order { id: 0, side, price: Price::new(price), qty: Qty::new(qty), timestamp: 0 };
-            Op::Limit(order, tif)
-        }),
-        1 => (side, 0..3000u64).prop_map(|(side, qty)| Op::Market(MarketOrder {
+        6 => (side.clone(), 0..1000u64, 0..1000u64, tif(), owner.clone()).prop_map(
+            |(side, price, qty, tif, owner)| {
+                let order = Order {
+                    id: 0,
+                    side,
+                    price: Price::new(price),
+                    qty: Qty::new(qty),
+                    timestamp: 0,
+                    owner,
+                };
+                Op::Limit(order, tif)
+            }
+        ),
+        1 => (side, 0..3000u64, owner).prop_map(|(side, qty, owner)| Op::Market(MarketOrder {
             id: 0,
             side,
             qty: Qty::new(qty),
             timestamp: 0,
+            owner,
         })),
         2 => (1..60u64).prop_map(Op::Cancel),
         2 => (1..60u64, 0..1000u64).prop_map(|(id, qty)| Op::Reduce(id, Qty::new(qty))),
@@ -82,13 +104,15 @@ fn crossed(book: &OrderBook) -> bool {
 proptest! {
     /// Every unit of quantity submitted is, at every moment, in exactly one
     /// place: resting in the book, traded (once for the taker and once for the
-    /// maker), cancelled by its time in force, removed by `cancel`, or removed
-    /// by `reduce`. Each result also adds up on its own.
+    /// maker), cancelled by its time in force or by self-trade prevention,
+    /// removed by `cancel`, or removed by `reduce`. Each result also adds up on
+    /// its own.
     #[test]
-    fn prop_quantity_is_conserved(ops in ops()) {
-        let mut book = OrderBook::new();
+    fn prop_quantity_is_conserved(ops in ops(), rule in rule()) {
+        let mut book = OrderBook::with_self_trade_prevention(rule);
         let (mut submitted, mut traded, mut expired, mut cancelled, mut reduced) =
             (0u128, 0u128, 0u128, 0u128, 0u128);
+        let mut makers_cancelled = 0u128;
         for op in ops {
             let result = match op {
                 Op::Limit(order, tif) => book.submit_with(order, tif).map(|r| (r, order.qty)),
@@ -113,18 +137,27 @@ proptest! {
                 u128::from(result.filled().inner()) + u128::from(resting) + u128::from(result.cancelled.inner()),
                 u128::from(qty.inner())
             );
+            prop_assert!(result.self_trade_cancelled <= result.cancelled);
             submitted += u128::from(qty.inner());
             traded += u128::from(result.filled().inner());
             expired += u128::from(result.cancelled.inner());
+            makers_cancelled += result
+                .cancelled_makers
+                .iter()
+                .map(|order| u128::from(order.qty.inner()))
+                .sum::<u128>();
             let in_book = book.side_qty(Side::Buy) + book.side_qty(Side::Sell);
-            prop_assert_eq!(in_book + 2 * traded + expired + cancelled + reduced, submitted);
+            prop_assert_eq!(
+                in_book + 2 * traded + expired + makers_cancelled + cancelled + reduced,
+                submitted
+            );
         }
     }
 
     /// A refused order or reduce changes nothing.
     #[test]
-    fn prop_errors_leave_the_book_unchanged(ops in ops()) {
-        let mut book = OrderBook::new();
+    fn prop_errors_leave_the_book_unchanged(ops in ops(), rule in rule()) {
+        let mut book = OrderBook::with_self_trade_prevention(rule);
         for op in ops {
             let before = snapshot(&book);
             let refused = match op {
@@ -142,8 +175,8 @@ proptest! {
     /// The best bid stays below the best ask, and every trade is at a price the
     /// taker accepts, best price first.
     #[test]
-    fn prop_prices_stay_in_order(ops in ops()) {
-        let mut book = OrderBook::new();
+    fn prop_prices_stay_in_order(ops in ops(), rule in rule()) {
+        let mut book = OrderBook::with_self_trade_prevention(rule);
         for op in ops {
             let (result, side, limit) = match op {
                 Op::Limit(order, tif) => (book.submit_with(order, tif), order.side, Some(order.price)),
@@ -174,6 +207,39 @@ proptest! {
             }
         }
     }
+
+    /// No owner ever trades with itself, and every resting order that
+    /// self-trade prevention cancels belongs to the incoming order's owner and
+    /// leaves the book.
+    #[test]
+    fn prop_no_owner_trades_with_itself(ops in ops(), rule in rule()) {
+        let mut book = OrderBook::with_self_trade_prevention(rule);
+        let mut owners: HashMap<u64, Option<u64>> = HashMap::new();
+        for op in ops {
+            let (result, id, owner) = match op {
+                Op::Limit(order, tif) => (book.submit_with(order, tif), order.id, order.owner),
+                Op::Market(order) => (book.submit_market(order), order.id, order.owner),
+                Op::Cancel(_) | Op::Reduce(..) => continue,
+            };
+            let Ok(result) = result else { continue };
+            owners.insert(id, owner);
+            for trade in &result.trades {
+                let maker = owners[&trade.maker_id];
+                prop_assert!(owner.is_none() || maker != owner, "{:?} traded with itself", owner);
+            }
+            for maker in &result.cancelled_makers {
+                prop_assert!(owner.is_some());
+                prop_assert_eq!(maker.owner, owner);
+                prop_assert_eq!(book.order(maker.id), None);
+            }
+            if rule == SelfTradePrevention::CancelTaker {
+                prop_assert!(result.cancelled_makers.is_empty());
+            }
+            if rule == SelfTradePrevention::CancelMaker {
+                prop_assert_eq!(result.self_trade_cancelled, Qty::new(0));
+            }
+        }
+    }
 }
 
 fn limit(id: u64, side: Side, price: u64) -> Order {
@@ -183,6 +249,7 @@ fn limit(id: u64, side: Side, price: u64) -> Order {
         price: Price::new(price),
         qty: Qty::new(1),
         timestamp: id,
+        owner: None,
     }
 }
 

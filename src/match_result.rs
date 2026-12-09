@@ -1,5 +1,7 @@
 //! Result of submitting an order.
 
+#[cfg(doc)]
+use crate::SelfTradePrevention;
 use crate::{Order, Qty, Trade};
 
 /// What happened to one submitted order.
@@ -15,8 +17,20 @@ pub struct MatchResult {
     pub resting: Option<Order>,
     /// Quantity cancelled without trading or resting: the unfilled part of an
     /// immediate-or-cancel or market order, or all of a fill-or-kill or
-    /// post-only order that could not follow its rule. Zero otherwise.
+    /// post-only order that could not follow its rule, or what was left of an
+    /// order stopped by self-trade prevention. Zero otherwise.
     pub cancelled: Qty,
+    /// The part of `cancelled` that self-trade prevention cancelled: what was
+    /// left of the order when it reached a resting order of its owner, under
+    /// [`SelfTradePrevention::CancelTaker`] or
+    /// [`SelfTradePrevention::CancelBoth`]. Zero otherwise.
+    pub self_trade_cancelled: Qty,
+    /// Resting orders of the same owner that self-trade prevention cancelled
+    /// instead of trading with them, under [`SelfTradePrevention::CancelMaker`]
+    /// or [`SelfTradePrevention::CancelBoth`], in the order the incoming order
+    /// reached them. Each has the open quantity it had. They are no longer in
+    /// the book. Empty otherwise.
+    pub cancelled_makers: Vec<Order>,
 }
 
 impl MatchResult {
@@ -32,6 +46,7 @@ impl MatchResult {
     ///     price: "100".parse().unwrap(),
     ///     qty: "2".parse().unwrap(),
     ///     timestamp: 0,
+    ///     owner: None,
     /// };
     /// book.submit(order).unwrap();
     ///

@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use crate::error::{ReduceError, SubmitError};
 use crate::index::{key, Levels};
 use crate::limit_level::{LimitLevel, Queues};
-use crate::{MarketOrder, MatchResult, Order, Price, Qty, Side, TimeInForce, Trade};
+use crate::{
+    MarketOrder, MatchResult, Order, Price, Qty, SelfTradePrevention, Side, TimeInForce, Trade,
+};
 
 /// A limit order book for one instrument.
 ///
@@ -15,6 +17,9 @@ use crate::{MarketOrder, MatchResult, Order, Price, Qty, Side, TimeInForce, Trad
 ///
 /// Every resting order has a unique id, so it can be looked up, reduced or
 /// cancelled. Quantity totals are `u128`, so they cannot overflow.
+///
+/// Two orders with the same [`owner`](Order::owner) never trade with each
+/// other: the book's [`SelfTradePrevention`] rule says what it cancels instead.
 ///
 /// The book is `Send` and `Sync`. It has no internal locking: share it across
 /// threads with the usual tools, such as a `Mutex`.
@@ -29,6 +34,7 @@ use crate::{MarketOrder, MatchResult, Order, Price, Qty, Side, TimeInForce, Trad
 ///     price: "99.5".parse().unwrap(),
 ///     qty: "10".parse().unwrap(),
 ///     timestamp: 0,
+///     owner: None,
 /// };
 /// book.submit(order).unwrap();
 ///
@@ -49,6 +55,8 @@ pub struct OrderBook {
     bid_qty: u128,
     ask_qty: u128,
     next_trade_id: u64,
+    /// What happens when an order reaches a resting order of its owner.
+    self_trade: SelfTradePrevention,
 }
 
 /// One price level, as returned by the read methods of [`OrderBook`].
@@ -64,6 +72,7 @@ pub struct OrderBook {
 ///         price: "100".parse().unwrap(),
 ///         qty: "0.25".parse().unwrap(),
 ///         timestamp: 0,
+///         owner: None,
 ///     })
 ///     .unwrap();
 /// }
@@ -92,6 +101,40 @@ impl Level {
     }
 }
 
+/// The incoming order, as matching needs it.
+#[derive(Debug, Clone, Copy)]
+struct Taker {
+    id: u64,
+    side: Side,
+    timestamp: u64,
+    owner: Option<u64>,
+}
+
+impl Taker {
+    fn of(order: &Order) -> Self {
+        Self {
+            id: order.id,
+            side: order.side,
+            timestamp: order.timestamp,
+            owner: order.owner,
+        }
+    }
+
+    fn of_market(order: &MarketOrder) -> Self {
+        Self {
+            id: order.id,
+            side: order.side,
+            timestamp: order.timestamp,
+            owner: order.owner,
+        }
+    }
+
+    /// Whether `maker` has this order's owner, so they must not trade.
+    fn same_owner(&self, maker: &Order) -> bool {
+        self.owner.is_some() && maker.owner == self.owner
+    }
+}
+
 impl OrderBook {
     /// Creates an empty book.
     ///
@@ -103,6 +146,35 @@ impl OrderBook {
     /// ```
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates an empty book that applies `rule` when an order reaches a
+    /// resting order with the same [`owner`](Order::owner).
+    ///
+    /// [`new`](Self::new) uses the default rule,
+    /// [`SelfTradePrevention::CancelTaker`].
+    ///
+    /// ```
+    /// use high_performance_matching_engine::{OrderBook, SelfTradePrevention};
+    ///
+    /// let book = OrderBook::with_self_trade_prevention(SelfTradePrevention::CancelBoth);
+    /// assert_eq!(book.self_trade_prevention(), SelfTradePrevention::CancelBoth);
+    /// assert_eq!(
+    ///     OrderBook::new().self_trade_prevention(),
+    ///     SelfTradePrevention::CancelTaker
+    /// );
+    /// ```
+    pub fn with_self_trade_prevention(rule: SelfTradePrevention) -> Self {
+        Self {
+            self_trade: rule,
+            ..Self::default()
+        }
+    }
+
+    /// The rule this book applies when an order reaches a resting order with
+    /// the same [`owner`](Order::owner).
+    pub fn self_trade_prevention(&self) -> SelfTradePrevention {
+        self.self_trade
     }
 
     /// Submits a limit order that rests until it is filled or cancelled.
@@ -129,6 +201,7 @@ impl OrderBook {
     ///         price: price.parse().unwrap(),
     ///         qty: qty.parse().unwrap(),
     ///         timestamp: 0,
+    ///         owner: None,
     ///     }
     /// }
     ///
@@ -159,7 +232,9 @@ impl OrderBook {
     /// - `GoodTillCancel`: trade, then rest the rest.
     /// - `ImmediateOrCancel`: trade, then cancel the rest.
     /// - `FillOrKill`: trade the whole quantity, or cancel all of it without
-    ///   trading. The book first adds up what it could fill, then trades.
+    ///   trading. The book first adds up what it could fill, then trades. For
+    ///   an order with an owner it counts only what the
+    ///   [`SelfTradePrevention`] rule lets it fill.
     /// - `PostOnly`: rest all of it without trading, or cancel all of it if it
     ///   would trade.
     ///
@@ -180,6 +255,7 @@ impl OrderBook {
     ///         price: price.parse().unwrap(),
     ///         qty: qty.parse().unwrap(),
     ///         timestamp: 0,
+    ///         owner: None,
     ///     }
     /// }
     ///
@@ -213,26 +289,20 @@ impl OrderBook {
         tif: TimeInForce,
     ) -> Result<MatchResult, SubmitError> {
         self.check(order.id, order.qty, Some(order.price))?;
+        let taker = Taker::of(&order);
         let limit = key(order.side.opposite(), order.price);
         let qty = order.qty.inner();
         let mut result = MatchResult::default();
         let refuse = match tif {
             TimeInForce::PostOnly => self.marketable(order.side, limit),
-            TimeInForce::FillOrKill => !self.can_fill(order.side, limit, qty),
+            TimeInForce::FillOrKill => !self.can_fill(&taker, limit, qty),
             TimeInForce::GoodTillCancel | TimeInForce::ImmediateOrCancel => false,
         };
         if refuse {
             result.cancelled = order.qty;
             return Ok(result);
         }
-        let remaining = self.take(
-            order.id,
-            order.side,
-            order.timestamp,
-            limit,
-            qty,
-            &mut result,
-        );
+        let remaining = self.take(taker, limit, qty, &mut result);
         if remaining > 0 {
             match tif {
                 TimeInForce::GoodTillCancel | TimeInForce::PostOnly => {
@@ -270,6 +340,7 @@ impl OrderBook {
     ///         price: price.parse().unwrap(),
     ///         qty: "1".parse().unwrap(),
     ///         timestamp: 0,
+    ///         owner: None,
     ///     })
     ///     .unwrap();
     /// }
@@ -280,6 +351,7 @@ impl OrderBook {
     ///         side: Side::Buy,
     ///         qty: "3".parse().unwrap(),
     ///         timestamp: 0,
+    ///         owner: None,
     ///     })
     ///     .unwrap();
     /// let prices: Vec<f64> = result.trades.iter().map(|t| t.price.to_f64()).collect();
@@ -291,14 +363,14 @@ impl OrderBook {
         self.check(order.id, order.qty, None)?;
         let mut result = MatchResult::default();
         let remaining = self.take(
-            order.id,
-            order.side,
-            order.timestamp,
+            Taker::of_market(&order),
             u64::MAX,
             order.qty.inner(),
             &mut result,
         );
-        result.cancelled = Qty::new(remaining);
+        if remaining > 0 {
+            result.cancelled = Qty::new(remaining);
+        }
         Ok(result)
     }
 
@@ -318,6 +390,7 @@ impl OrderBook {
     ///     price: "100".parse().unwrap(),
     ///     qty: "2".parse().unwrap(),
     ///     timestamp: 0,
+    ///     owner: None,
     /// };
     /// book.submit(order).unwrap();
     /// assert_eq!(book.cancel(7), Some(order));
@@ -360,6 +433,7 @@ impl OrderBook {
     ///         price: "100".parse().unwrap(),
     ///         qty: "5".parse().unwrap(),
     ///         timestamp: 0,
+    ///         owner: None,
     ///     })
     ///     .unwrap();
     /// }
@@ -399,7 +473,7 @@ impl OrderBook {
     /// ```
     /// # use high_performance_matching_engine::{Order, OrderBook, Side};
     /// # fn order(id: u64, side: Side, price: &str, qty: &str) -> Order {
-    /// #     Order { id, side, price: price.parse().unwrap(), qty: qty.parse().unwrap(), timestamp: 0 }
+    /// #     Order { id, side, price: price.parse().unwrap(), qty: qty.parse().unwrap(), timestamp: 0, owner: None }
     /// # }
     /// let mut book = OrderBook::new();
     /// book.submit(order(1, Side::Sell, "100", "5")).unwrap();
@@ -419,7 +493,7 @@ impl OrderBook {
     /// ```
     /// # use high_performance_matching_engine::{Order, OrderBook, Side};
     /// # fn order(id: u64, side: Side, price: &str, qty: &str) -> Order {
-    /// #     Order { id, side, price: price.parse().unwrap(), qty: qty.parse().unwrap(), timestamp: 0 }
+    /// #     Order { id, side, price: price.parse().unwrap(), qty: qty.parse().unwrap(), timestamp: 0, owner: None }
     /// # }
     /// let mut book = OrderBook::new();
     /// assert_eq!(book.best_bid(), None);
@@ -442,7 +516,7 @@ impl OrderBook {
     /// ```
     /// # use high_performance_matching_engine::{Order, OrderBook, Side};
     /// # fn order(id: u64, side: Side, price: &str, qty: &str) -> Order {
-    /// #     Order { id, side, price: price.parse().unwrap(), qty: qty.parse().unwrap(), timestamp: 0 }
+    /// #     Order { id, side, price: price.parse().unwrap(), qty: qty.parse().unwrap(), timestamp: 0, owner: None }
     /// # }
     /// let mut book = OrderBook::new();
     /// book.submit(order(1, Side::Sell, "101", "1")).unwrap();
@@ -466,6 +540,7 @@ impl OrderBook {
     ///         price: price.parse().unwrap(),
     ///         qty: "1".parse().unwrap(),
     ///         timestamp: 0,
+    ///         owner: None,
     ///     })
     ///     .unwrap();
     /// }
@@ -486,7 +561,7 @@ impl OrderBook {
     /// ```
     /// # use high_performance_matching_engine::{Order, OrderBook, Side};
     /// # fn order(id: u64, side: Side, price: &str, qty: &str) -> Order {
-    /// #     Order { id, side, price: price.parse().unwrap(), qty: qty.parse().unwrap(), timestamp: 0 }
+    /// #     Order { id, side, price: price.parse().unwrap(), qty: qty.parse().unwrap(), timestamp: 0, owner: None }
     /// # }
     /// let mut book = OrderBook::new();
     /// for (id, price) in [(1, "100"), (2, "100"), (3, "99")] {
@@ -504,7 +579,7 @@ impl OrderBook {
     /// ```
     /// # use high_performance_matching_engine::{Order, OrderBook, Side};
     /// # fn order(id: u64, side: Side, price: &str, qty: &str) -> Order {
-    /// #     Order { id, side, price: price.parse().unwrap(), qty: qty.parse().unwrap(), timestamp: 0 }
+    /// #     Order { id, side, price: price.parse().unwrap(), qty: qty.parse().unwrap(), timestamp: 0, owner: None }
     /// # }
     /// let mut book = OrderBook::new();
     /// book.submit(order(1, Side::Sell, "100", "1.5")).unwrap();
@@ -524,7 +599,7 @@ impl OrderBook {
     /// ```
     /// # use high_performance_matching_engine::{Order, OrderBook, Side};
     /// # fn order(id: u64, side: Side, price: &str, qty: &str) -> Order {
-    /// #     Order { id, side, price: price.parse().unwrap(), qty: qty.parse().unwrap(), timestamp: 0 }
+    /// #     Order { id, side, price: price.parse().unwrap(), qty: qty.parse().unwrap(), timestamp: 0, owner: None }
     /// # }
     /// let mut book = OrderBook::new();
     /// book.submit(order(1, Side::Sell, "100", "1")).unwrap();
@@ -540,7 +615,7 @@ impl OrderBook {
     /// ```
     /// # use high_performance_matching_engine::{Order, OrderBook, Side};
     /// # fn order(id: u64, side: Side, price: &str, qty: &str) -> Order {
-    /// #     Order { id, side, price: price.parse().unwrap(), qty: qty.parse().unwrap(), timestamp: 0 }
+    /// #     Order { id, side, price: price.parse().unwrap(), qty: qty.parse().unwrap(), timestamp: 0, owner: None }
     /// # }
     /// let mut book = OrderBook::new();
     /// assert!(book.is_empty());
@@ -573,34 +648,56 @@ impl OrderBook {
             .is_some_and(|level| key(side.opposite(), level.price) <= limit)
     }
 
-    /// Whether the other side holds at least `qty` within the limit key.
-    fn can_fill(&self, side: Side, limit: u64, qty: u64) -> bool {
-        let maker = side.opposite();
+    /// Whether `taker` could fill `qty` within the limit key: what
+    /// [`take`](Self::take) would fill without being stopped by self-trade
+    /// prevention. An order without an owner needs only the level totals; one
+    /// with an owner walks the orders, oldest first at each price.
+    fn can_fill(&self, taker: &Taker, limit: u64, qty: u64) -> bool {
+        let maker = taker.side.opposite();
+        let needed = u128::from(qty);
         let mut available: u128 = 0;
         for level in self.side(maker).iter() {
             if key(maker, level.price) > limit {
                 break;
             }
-            available += level.total_qty;
-            if available >= u128::from(qty) {
+            if taker.owner.is_none() {
+                available += level.total_qty;
+            } else {
+                for order in self.queues.iter(level) {
+                    if taker.same_owner(order) {
+                        if self.self_trade.cancels_taker() {
+                            return false;
+                        }
+                    } else {
+                        available += u128::from(order.qty.inner());
+                    }
+                    if available >= needed {
+                        return true;
+                    }
+                }
+            }
+            if available >= needed {
                 return true;
             }
         }
         false
     }
 
-    /// Trades against the other side while the best price has a sort key at
-    /// or below `limit`, adding trades to `result`. Returns the quantity left.
+    /// Trades `remaining` of `taker` against the other side while the best
+    /// price has a sort key at or below `limit`, adding trades to `result`.
+    ///
+    /// A resting order with the taker's owner is handled by the self-trade
+    /// rule instead of trading. If the rule cancels the taker, what is left is
+    /// recorded in `result` as cancelled. Returns the quantity left for the
+    /// caller to rest or cancel: zero once the taker is filled or cancelled.
     fn take(
         &mut self,
-        taker_id: u64,
-        taker_side: Side,
-        timestamp: u64,
+        taker: Taker,
         limit: u64,
         mut remaining: u64,
         result: &mut MatchResult,
     ) -> u64 {
-        let maker_side = taker_side.opposite();
+        let maker_side = taker.side.opposite();
         let Self {
             bids,
             asks,
@@ -609,12 +706,14 @@ impl OrderBook {
             bid_qty,
             ask_qty,
             next_trade_id,
+            self_trade,
         } = self;
         let (levels, total) = match maker_side {
             Side::Buy => (bids, bid_qty),
             Side::Sell => (asks, ask_qty),
         };
-        while remaining > 0 {
+        let mut stopped = false;
+        while remaining > 0 && !stopped {
             let Some(level) = levels.first_mut() else {
                 break;
             };
@@ -622,6 +721,22 @@ impl OrderBook {
                 break;
             }
             while remaining > 0 {
+                let Some(front) = queues.front(level) else {
+                    break;
+                };
+                if taker.same_owner(queues.get(front)) {
+                    if self_trade.cancels_maker() {
+                        let maker = queues.remove(level, front);
+                        orders.remove(&maker.id);
+                        *total -= u128::from(maker.qty.inner());
+                        result.cancelled_makers.push(maker);
+                    }
+                    if self_trade.cancels_taker() {
+                        stopped = true;
+                        break;
+                    }
+                    continue;
+                }
                 let Some(fill) = queues.fill_front(level, remaining) else {
                     break;
                 };
@@ -634,17 +749,22 @@ impl OrderBook {
                 result.trades.push(Trade {
                     trade_id: *next_trade_id,
                     maker_id: fill.maker_id,
-                    taker_id,
-                    taker_side,
+                    taker_id: taker.id,
+                    taker_side: taker.side,
                     price: level.price,
                     qty: Qty::new(fill.qty),
                     maker_remaining: Qty::new(fill.maker_remaining),
-                    timestamp,
+                    timestamp: taker.timestamp,
                 });
             }
             if level.is_empty() {
                 levels.pop_first();
             }
+        }
+        if stopped {
+            result.cancelled = Qty::new(remaining);
+            result.self_trade_cancelled = Qty::new(remaining);
+            return 0;
         }
         remaining
     }
@@ -684,6 +804,7 @@ mod tests {
             price: Price::new(price),
             qty: Qty::new(qty),
             timestamp,
+            owner: None,
         }
     }
 
@@ -913,6 +1034,7 @@ mod tests {
             side,
             qty: Qty::new(qty),
             timestamp: id,
+            owner: None,
         }
     }
 
@@ -1167,5 +1289,244 @@ mod tests {
             .unwrap();
         assert_eq!(fok.filled().inner(), u64::MAX);
         assert_eq!(book.side_qty(Side::Sell), 2 * u128::from(u64::MAX));
+    }
+
+    const A: u64 = 1;
+    const B: u64 = 2;
+
+    /// A good-till-cancel order of `owner`, with its id as timestamp.
+    fn owned(id: u64, side: Side, price: u64, qty: u64, owner: u64) -> Order {
+        Order {
+            owner: Some(owner),
+            ..make_order(id, side, price, qty, id)
+        }
+    }
+
+    /// (maker id, quantity) of every trade.
+    fn fills(result: &MatchResult) -> Vec<(u64, u64)> {
+        result
+            .trades
+            .iter()
+            .map(|t| (t.maker_id, t.qty.inner()))
+            .collect()
+    }
+
+    /// (id, open quantity) of every resting order self-trade prevention cancelled.
+    fn cancelled_makers(result: &MatchResult) -> Vec<(u64, u64)> {
+        result
+            .cancelled_makers
+            .iter()
+            .map(|o| (o.id, o.qty.inner()))
+            .collect()
+    }
+
+    /// Sells at 100 from owners B, A and B, in that order, of 2, 3 and 4.
+    fn book_with_a_self_trade_in_the_middle(rule: SelfTradePrevention) -> OrderBook {
+        let mut book = OrderBook::with_self_trade_prevention(rule);
+        book.submit_ok(owned(1, Side::Sell, 100, 2, B));
+        book.submit_ok(owned(2, Side::Sell, 100, 3, A));
+        book.submit_ok(owned(3, Side::Sell, 100, 4, B));
+        book
+    }
+
+    #[test]
+    fn cancel_taker_cancels_the_rest_of_the_incoming_order() {
+        let mut book = book_with_a_self_trade_in_the_middle(SelfTradePrevention::CancelTaker);
+        let result = book.submit_ok(owned(4, Side::Buy, 100, 6, A));
+
+        assert_eq!(fills(&result), [(1, 2)]);
+        assert_eq!(result.resting, None);
+        assert_eq!(result.cancelled, Qty::new(4));
+        assert_eq!(result.self_trade_cancelled, Qty::new(4));
+        assert_eq!(cancelled_makers(&result), []);
+        // Order 2 keeps its place at the front of the queue.
+        assert_eq!(book.order(4), None);
+        assert_eq!(book.order(2).map(|o| o.qty.inner()), Some(3));
+        let next = book.submit_ok(owned(5, Side::Buy, 100, 1, B));
+        assert_eq!(fills(&next), [(2, 1)]);
+    }
+
+    #[test]
+    fn cancel_maker_cancels_resting_orders_and_goes_on() {
+        let mut book = OrderBook::with_self_trade_prevention(SelfTradePrevention::CancelMaker);
+        book.submit_ok(owned(1, Side::Sell, 100, 2, A));
+        book.submit_ok(owned(2, Side::Sell, 100, 3, B));
+        book.submit_ok(owned(3, Side::Sell, 101, 4, A));
+        book.submit_ok(owned(4, Side::Sell, 101, 5, B));
+        let result = book.submit_ok(owned(5, Side::Buy, 101, 6, A));
+
+        assert_eq!(fills(&result), [(2, 3), (4, 3)]);
+        assert_eq!(cancelled_makers(&result), [(1, 2), (3, 4)]);
+        assert!(result.cancelled_makers.iter().all(|o| o.owner == Some(A)));
+        assert_eq!(result.resting, None);
+        assert_eq!(result.cancelled, Qty::new(0));
+        assert_eq!(result.self_trade_cancelled, Qty::new(0));
+        assert_eq!((book.order(1), book.order(3)), (None, None));
+        assert_eq!(book.order(4).map(|o| o.qty.inner()), Some(2));
+        assert_eq!(book.level_count(Side::Sell), 1);
+        assert_eq!(book.side_qty(Side::Sell), 2);
+        assert_eq!(book.len(), 1);
+    }
+
+    #[test]
+    fn cancel_maker_lets_the_rest_rest_with_its_owner() {
+        let mut book = OrderBook::with_self_trade_prevention(SelfTradePrevention::CancelMaker);
+        book.submit_ok(owned(1, Side::Buy, 100, 5, A));
+        let result = book.submit_ok(owned(2, Side::Sell, 99, 3, A));
+
+        assert_eq!(fills(&result), []);
+        assert_eq!(cancelled_makers(&result), [(1, 5)]);
+        let resting = result.resting.unwrap();
+        assert_eq!((resting.qty.inner(), resting.owner), (3, Some(A)));
+        assert_eq!(book.best_bid(), None);
+        assert_eq!(book.order(2), Some(&resting));
+    }
+
+    #[test]
+    fn cancel_both_cancels_the_maker_and_the_rest_of_the_taker() {
+        let mut book = book_with_a_self_trade_in_the_middle(SelfTradePrevention::CancelBoth);
+        let result = book.submit_ok(owned(4, Side::Buy, 100, 6, A));
+
+        assert_eq!(fills(&result), [(1, 2)]);
+        assert_eq!(cancelled_makers(&result), [(2, 3)]);
+        assert_eq!(result.resting, None);
+        assert_eq!(result.cancelled, Qty::new(4));
+        assert_eq!(result.self_trade_cancelled, Qty::new(4));
+        assert_eq!((book.order(2), book.order(4)), (None, None));
+        assert_eq!(
+            book.best_ask().map(|l| (l.orders, l.total_qty)),
+            Some((1, 4))
+        );
+        assert_eq!(book.len(), 1);
+    }
+
+    #[test]
+    fn immediate_or_cancel_and_market_orders_follow_the_rule() {
+        let mut book = OrderBook::new();
+        book.submit_ok(owned(1, Side::Sell, 100, 5, A));
+        let before = snapshot(&book);
+
+        let ioc = book
+            .submit_with(
+                owned(2, Side::Buy, 100, 3, A),
+                TimeInForce::ImmediateOrCancel,
+            )
+            .unwrap();
+        let market = book
+            .submit_market(MarketOrder {
+                owner: Some(A),
+                ..market(3, Side::Buy, 4)
+            })
+            .unwrap();
+
+        for (result, qty) in [(ioc, 3), (market, 4)] {
+            assert_eq!(fills(&result), []);
+            assert_eq!(result.cancelled, Qty::new(qty));
+            assert_eq!(result.self_trade_cancelled, Qty::new(qty));
+        }
+        assert_eq!(snapshot(&book), before);
+    }
+
+    #[test]
+    fn only_quantity_stopped_by_the_rule_counts_as_self_trade_cancelled() {
+        // A market order that runs out of book after cancelling its owner's
+        // order: the part left over is cancelled, but not by the rule.
+        let mut book = OrderBook::with_self_trade_prevention(SelfTradePrevention::CancelMaker);
+        book.submit_ok(owned(1, Side::Sell, 100, 5, A));
+        book.submit_ok(owned(2, Side::Sell, 101, 1, B));
+        let result = book
+            .submit_market(MarketOrder {
+                owner: Some(A),
+                ..market(3, Side::Buy, 3)
+            })
+            .unwrap();
+
+        assert_eq!(fills(&result), [(2, 1)]);
+        assert_eq!(cancelled_makers(&result), [(1, 5)]);
+        assert_eq!(result.cancelled, Qty::new(2));
+        assert_eq!(result.self_trade_cancelled, Qty::new(0));
+        assert!(book.is_empty());
+    }
+
+    #[test]
+    fn fill_or_kill_counts_only_what_it_can_fill_under_the_rule() {
+        use SelfTradePrevention::{CancelBoth, CancelMaker, CancelTaker};
+        for rule in [CancelTaker, CancelMaker, CancelBoth] {
+            // 2 is in front of the owner's own order: every rule fills it.
+            let mut book = book_with_a_self_trade_in_the_middle(rule);
+            let small = book
+                .submit_with(owned(4, Side::Buy, 100, 2, A), TimeInForce::FillOrKill)
+                .unwrap();
+            assert_eq!(fills(&small), [(1, 2)], "{rule:?}");
+            assert_eq!(cancelled_makers(&small), [], "{rule:?}");
+
+            // 4 fills only if the owner's order is cancelled to reach order 3.
+            let mut book = book_with_a_self_trade_in_the_middle(rule);
+            let before = snapshot(&book);
+            let fok = book
+                .submit_with(owned(4, Side::Buy, 100, 4, A), TimeInForce::FillOrKill)
+                .unwrap();
+            if rule == CancelMaker {
+                assert_eq!(fills(&fok), [(1, 2), (3, 2)]);
+                assert_eq!(cancelled_makers(&fok), [(2, 3)]);
+                assert_eq!(fok.cancelled, Qty::new(0));
+            } else {
+                assert_eq!(fills(&fok), [], "{rule:?}");
+                assert_eq!(cancelled_makers(&fok), [], "{rule:?}");
+                assert_eq!(fok.cancelled, Qty::new(4), "{rule:?}");
+                assert_eq!(snapshot(&book), before, "{rule:?}");
+            }
+            assert_eq!(fok.self_trade_cancelled, Qty::new(0), "{rule:?}");
+
+            // 7 is more than the other owner offers: killed under every rule,
+            // and the owner's order stays.
+            let mut book = book_with_a_self_trade_in_the_middle(rule);
+            let before = snapshot(&book);
+            let big = book
+                .submit_with(owned(4, Side::Buy, 100, 7, A), TimeInForce::FillOrKill)
+                .unwrap();
+            assert_eq!(fills(&big), [], "{rule:?}");
+            assert_eq!(cancelled_makers(&big), [], "{rule:?}");
+            assert_eq!(big.cancelled, Qty::new(7), "{rule:?}");
+            assert_eq!(snapshot(&book), before, "{rule:?}");
+        }
+    }
+
+    #[test]
+    fn post_only_is_cancelled_as_usual_and_cancels_nothing() {
+        use SelfTradePrevention::{CancelBoth, CancelMaker, CancelTaker};
+        for rule in [CancelTaker, CancelMaker, CancelBoth] {
+            let mut book = OrderBook::with_self_trade_prevention(rule);
+            book.submit_ok(owned(1, Side::Sell, 100, 5, A));
+            let before = snapshot(&book);
+            let post = book
+                .submit_with(owned(2, Side::Buy, 100, 3, A), TimeInForce::PostOnly)
+                .unwrap();
+            assert_eq!(post.cancelled, Qty::new(3));
+            assert_eq!(post.self_trade_cancelled, Qty::new(0));
+            assert_eq!(cancelled_makers(&post), []);
+            assert_eq!(snapshot(&book), before);
+        }
+    }
+
+    #[test]
+    fn orders_without_an_owner_or_with_another_owner_trade() {
+        let mut book = OrderBook::with_self_trade_prevention(SelfTradePrevention::CancelBoth);
+        book.submit_ok(make_order(1, Side::Sell, 100, 1, 1));
+        book.submit_ok(make_order(2, Side::Sell, 100, 1, 2));
+        book.submit_ok(owned(3, Side::Sell, 100, 1, B));
+        book.submit_ok(owned(4, Side::Sell, 100, 1, B));
+
+        // No owner meets no owner; an owner meets no owner; then another owner.
+        let none = book.submit_ok(make_order(5, Side::Buy, 100, 1, 5));
+        let some = book.submit_ok(owned(6, Side::Buy, 100, 2, A));
+        let unowned = book.submit_ok(make_order(7, Side::Buy, 100, 1, 7));
+        assert_eq!(fills(&none), [(1, 1)]);
+        assert_eq!(fills(&some), [(2, 1), (3, 1)]);
+        assert_eq!(fills(&unowned), [(4, 1)]);
+        for result in [none, some, unowned] {
+            assert_eq!(result.cancelled, Qty::new(0));
+            assert_eq!(cancelled_makers(&result), []);
+        }
     }
 }

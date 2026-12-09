@@ -34,7 +34,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Breaking:** `Order` and `MarketOrder` have a new public field,
   `owner: Option<u64>`, so code that builds them with a struct literal must set
   it. `owner: None` keeps the old behaviour.
-
 - `cancel`, `reduce` and `order` no longer scan the queue at the order's price.
   Each resting order sits in a slot of one slab, the orders at a price are a
   linked list through their slots, and the id map holds each order's slot.

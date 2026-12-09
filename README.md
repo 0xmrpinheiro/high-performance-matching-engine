@@ -5,9 +5,9 @@
 [![CI](https://github.com/0xmrpinheiro/high-performance-matching-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/0xmrpinheiro/high-performance-matching-engine/actions/workflows/ci.yml)
 
 An in-memory Rust limit order book with **price-time priority** and partial fills.
-It can cancel, reduce and look up resting orders, report the depth of each
-side, take immediate-or-cancel, fill-or-kill, post-only and market orders, and
-stop an owner's orders from trading with each other.
+It can cancel, reduce, amend and look up resting orders, report the depth of
+each side, take immediate-or-cancel, fill-or-kill, post-only and market orders,
+and stop an owner's orders from trading with each other.
 Run the demo to see two orders at the same price and verify that the first order
 keeps its place after a partial fill. The library has no runtime dependencies.
 
@@ -50,15 +50,20 @@ Remaining book quantity: 65
 - Order types: limit orders that rest until filled or cancelled, plus
   immediate-or-cancel, fill-or-kill, post-only and market orders. Each result
   reports its trades, the part that rests and the part that was cancelled.
-- Resting orders can be cancelled, reduced and looked up by id. An id must not
-  match an order that is already resting.
+- Resting orders can be cancelled, reduced, amended and looked up by id. An id
+  must not match an order that is already resting.
+- `amend` changes a resting order's price and quantity in one call. At the same
+  price with the same or a lower quantity, the order keeps its place in the
+  queue. A new price or a higher quantity sends it to the back of the queue at
+  its price, and it trades at once if the new price crosses the book.
 - Self-trade prevention: an order can name its `owner`. When it reaches a
   resting order with the same owner, the book's `SelfTradePrevention` rule
   cancels the rest of the incoming order (the default), the resting order, or
   both, instead of letting them trade. The result reports what it cancelled.
   Orders without an owner are never checked.
 - Invalid requests (zero quantity, zero price, an id already resting, an
-  increase through `reduce`) return an error and leave the book unchanged.
+  increase through `reduce`, an amend of an order that is not resting) return
+  an error and leave the book unchanged.
 - Read the book with `best_bid`, `best_ask`, `depth`, `level_count` and
   `side_qty`. Quantity totals are `u128`, so they cannot overflow.
 - Prices and quantities use fixed-point integers scaled by `10^8`. `Price::new`
@@ -156,8 +161,6 @@ It is:
 It is not:
 
 - An exchange. There is no networking, persistence or risk checking.
-- Able to amend a price or raise a quantity. Cancel and submit a new order
-  instead.
 
 ## Benchmarks
 
@@ -186,7 +189,7 @@ crate is faster than others.
 
 Planned work is tracked as issues in the
 [v0.2.0 milestone](https://github.com/0xmrpinheiro/high-performance-matching-engine/milestone/1):
-an atomic amend and firmer benchmark numbers.
+firmer benchmark numbers.
 To suggest something else, [open an issue](https://github.com/0xmrpinheiro/high-performance-matching-engine/issues/new).
 
 ## Tests and source
@@ -195,7 +198,7 @@ To suggest something else, [open an issue](https://github.com/0xmrpinheiro/high-
 - [`src/index.rs`](src/index.rs) — the ordered index of price levels
 - [`src/self_trade.rs`](src/self_trade.rs) — the self-trade prevention rules
 - [`tests/integration_tests.rs`](tests/integration_tests.rs) — partial-fill and FIFO regressions
-- [`tests/model_tests.rs`](tests/model_tests.rs) — random flows of every order type, cancels, reduces and orders from a few owners under each self-trade rule, compared step by step with a simple reference book
+- [`tests/model_tests.rs`](tests/model_tests.rs) — random flows of every order type, cancels, reduces, amends and orders from a few owners under each self-trade rule, compared step by step with a simple reference book
 - [`tests/property_tests.rs`](tests/property_tests.rs) — no crossed book, trade price order, errors change nothing, no owner trades with itself, and quantity conservation: `resting + 2 × traded + cancelled + reduced = submitted`
 - [`tests/alloc_sweep.rs`](tests/alloc_sweep.rs) — one sweep of 1,000 levels makes fewer than 20 heap allocations
 - [`tests/queue_depth.rs`](tests/queue_depth.rs) — cancel, reduce and lookup take as long at the back of a 20,000-order queue as in a queue of 2

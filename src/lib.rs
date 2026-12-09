@@ -8,8 +8,9 @@
 //!   [`OrderBook::submit_market`]. Each returns a [`MatchResult`]: the trades,
 //!   the part that now rests, and the part that was cancelled. Invalid orders
 //!   return a [`SubmitError`] and change nothing.
-//! - Change resting orders with [`OrderBook::cancel`] and [`OrderBook::reduce`],
-//!   and look one up with [`OrderBook::order`].
+//! - Change resting orders with [`OrderBook::cancel`], [`OrderBook::reduce`] and
+//!   [`OrderBook::amend`] (a new price or quantity in one step), and look one
+//!   up with [`OrderBook::order`].
 //! - Give orders an [`owner`](Order::owner) so that an owner never trades with
 //!   itself. The book's [`SelfTradePrevention`] rule says what it cancels
 //!   instead; choose it with [`OrderBook::with_self_trade_prevention`].
@@ -85,7 +86,7 @@ mod side;
 mod trade;
 
 pub use decimal::ParseDecimalError;
-pub use error::{ReduceError, SubmitError};
+pub use error::{AmendError, ReduceError, SubmitError};
 pub use match_result::MatchResult;
 pub use order::{MarketOrder, Order, TimeInForce};
 pub use order_book::{Level, OrderBook};

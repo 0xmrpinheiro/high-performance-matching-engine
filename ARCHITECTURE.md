@@ -83,7 +83,7 @@ same steps:
 The parts always add up: traded + resting + cancelled = submitted
 (`src/match_result.rs`).
 
-## Cancel, reduce and lookup
+## Cancel, reduce, amend and lookup
 
 `cancel`, `reduce` and `order` (`src/order_book.rs`) look the id up in
 `orders` to get the order's slot, so none of them scans a queue. `order`
@@ -91,6 +91,14 @@ reads the slot. `cancel` links the order's neighbours to each other, updates
 its level (found by price) and removes the level if it is now empty. `reduce`
 only lowers the quantity, in place, so the order keeps its place in the queue;
 raising it would be unfair to the orders behind it, so it is an error.
+
+`amend` checks everything first (the id is resting, the new price and quantity
+are not zero), so an error changes nothing. At the same price with the same or
+a lower quantity it is a `reduce` (or nothing). Otherwise it is a `cancel`
+followed by a good-till-cancel `submit` with the same id, side, timestamp and
+owner. That submit cannot fail, because the cancel freed the id, so the two
+steps act as one. The order matches like a new one, and its rest goes to the
+back of its queue.
 
 ## Cost of each operation
 
@@ -102,6 +110,7 @@ L is the number of levels on a side, k the number of orders at one price.
 | `submit` that trades | O(log L) per level it empties, O(1) per fill |
 | fill-or-kill check | O(levels walked) before matching; O(orders walked) for an order with an owner |
 | `cancel`, `reduce` | O(log L) |
+| `amend` | O(log L) in place; otherwise a `cancel` plus a `submit` |
 | `order` | O(1) |
 | `best_bid`, `best_ask` | O(log L) |
 | `depth(side, n)` | O(log L + n) |
@@ -132,15 +141,15 @@ standard collections (`tests/integration_tests.rs` checks this).
 ## How it is tested
 
 - `tests/model_tests.rs`: random flows of every order type, cancels, reduces,
-  duplicate ids, invalid orders and orders from a few owners go to the book
+  amends, duplicate ids, invalid orders and orders from a few owners go to the book
   and to a naive reference book that keeps all orders in one unsorted list,
   under each self-trade rule. The reference decides a fill-or-kill order by
   running it on a copy of itself. After every step the outcome, every level,
   the totals and the touched order must match.
 - `tests/property_tests.rs`: the book never crosses, trades come best price
   first and within the limit, an error changes nothing, no owner trades with
-  itself, and quantity is conserved across trades, cancels, reduces and
-  self-trade cancels.
+  itself, and quantity is conserved across trades, cancels, reduces, amends
+  and self-trade cancels.
 - `tests/alloc_sweep.rs`: one order that sweeps 1,000 levels makes fewer than
   20 heap allocations.
 - `tests/queue_depth.rs`: `cancel`, `reduce` and `order` take as long on the
@@ -150,5 +159,5 @@ standard collections (`tests/integration_tests.rs` checks this).
 
 ## Not included
 
-There is no persistence, networking, risk checking or price amendment. Matching is single-threaded: one book is changed by one
+There is no persistence, networking or risk checking. Matching is single-threaded: one book is changed by one
 caller at a time.

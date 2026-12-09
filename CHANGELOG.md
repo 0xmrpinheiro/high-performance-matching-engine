@@ -16,6 +16,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and `MatchResult::cancelled_makers` report what it cancelled. Orders without
   an owner are never checked. The model test's reference book follows the same
   rules.
+- `OrderBook::amend` changes a resting order's price and quantity in one call.
+  At the same price with the same or a lower quantity the order keeps its place
+  in the queue; a new price or a higher quantity moves it to the back of the
+  queue at its price, and it trades at once if it crosses. It keeps its id,
+  side, timestamp and owner. Errors (`AmendError`) leave the book unchanged.
 
 ### Changed
 

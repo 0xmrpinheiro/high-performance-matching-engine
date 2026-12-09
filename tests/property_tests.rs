@@ -13,6 +13,7 @@ enum Op {
     Market(MarketOrder),
     Cancel(u64),
     Reduce(u64, Qty),
+    Amend(u64, Price, Qty),
 }
 
 fn tif() -> impl Strategy<Value = TimeInForce> {
@@ -32,9 +33,9 @@ fn rule() -> impl Strategy<Value = SelfTradePrevention> {
     ]
 }
 
-/// Random operations. Orders get ids 1, 2, 3, ... in order; cancels and
-/// reduces name a random id up to 60, so they hit resting, filled and unknown
-/// orders. Zero prices and quantities appear too, and must be refused. Half
+/// Random operations. Orders get ids 1, 2, 3, ... in order; cancels, reduces
+/// and amends name a random id up to 60, so they hit resting, filled and
+/// unknown orders. Zero prices and quantities appear too, and must be refused. Half
 /// the orders have one of three owners.
 fn ops() -> impl Strategy<Value = Vec<Op>> {
     let side = any::<bool>().prop_map(|buy| if buy { Side::Buy } else { Side::Sell });
@@ -62,6 +63,8 @@ fn ops() -> impl Strategy<Value = Vec<Op>> {
         })),
         2 => (1..60u64).prop_map(Op::Cancel),
         2 => (1..60u64, 0..1000u64).prop_map(|(id, qty)| Op::Reduce(id, Qty::new(qty))),
+        2 => (1..60u64, 0..1000u64, 0..1000u64)
+            .prop_map(|(id, price, qty)| Op::Amend(id, Price::new(price), Qty::new(qty))),
     ];
     prop::collection::vec(op, 1..60).prop_map(|mut ops| {
         let mut next_id = 0;
@@ -77,7 +80,7 @@ fn ops() -> impl Strategy<Value = Vec<Op>> {
                     order.id = next_id;
                     order.timestamp = next_id;
                 }
-                Op::Cancel(_) | Op::Reduce(..) => {}
+                Op::Cancel(_) | Op::Reduce(..) | Op::Amend(..) => {}
             }
         }
         ops
@@ -105,8 +108,9 @@ proptest! {
     /// Every unit of quantity submitted is, at every moment, in exactly one
     /// place: resting in the book, traded (once for the taker and once for the
     /// maker), cancelled by its time in force or by self-trade prevention,
-    /// removed by `cancel`, or removed by `reduce`. Each result also adds up on
-    /// its own.
+    /// removed by `cancel`, or removed by `reduce`. An amend counts as a cancel
+    /// of the open quantity and a submit of the new one. Each result also adds
+    /// up on its own.
     #[test]
     fn prop_quantity_is_conserved(ops in ops(), rule in rule()) {
         let mut book = OrderBook::with_self_trade_prevention(rule);
@@ -129,6 +133,12 @@ proptest! {
                         reduced += u128::from(open.unwrap().inner() - qty.inner());
                     }
                     continue;
+                }
+                Op::Amend(id, price, qty) => {
+                    let open = book.order(id).map(|order| u128::from(order.qty.inner()));
+                    let Ok(result) = book.amend(id, price, qty) else { continue };
+                    cancelled += open.unwrap();
+                    Ok((result, qty))
                 }
             };
             let Ok((result, qty)) = result else { continue };
@@ -165,6 +175,7 @@ proptest! {
                 Op::Market(order) => book.submit_market(order).is_err(),
                 Op::Cancel(id) => book.cancel(id).is_none(),
                 Op::Reduce(id, qty) => book.reduce(id, qty).is_err(),
+                Op::Amend(id, price, qty) => book.amend(id, price, qty).is_err(),
             };
             if refused {
                 prop_assert_eq!(snapshot(&book), before, "{:?}", op);
@@ -179,8 +190,17 @@ proptest! {
         let mut book = OrderBook::with_self_trade_prevention(rule);
         for op in ops {
             let (result, side, limit) = match op {
-                Op::Limit(order, tif) => (book.submit_with(order, tif), order.side, Some(order.price)),
-                Op::Market(order) => (book.submit_market(order), order.side, None),
+                Op::Limit(order, tif) => {
+                    (book.submit_with(order, tif).ok(), order.side, Some(order.price))
+                }
+                Op::Market(order) => (book.submit_market(order).ok(), order.side, None),
+                Op::Amend(id, price, qty) => match book.order(id).map(|order| order.side) {
+                    Some(side) => (book.amend(id, price, qty).ok(), side, Some(price)),
+                    None => {
+                        prop_assert!(book.amend(id, price, qty).is_err());
+                        continue;
+                    }
+                },
                 Op::Cancel(id) => {
                     book.cancel(id);
                     prop_assert!(!crossed(&book));
@@ -192,7 +212,7 @@ proptest! {
                 }
             };
             prop_assert!(!crossed(&book), "crossed after {:?}", op);
-            let Ok(result) = result else { continue };
+            let Some(result) = result else { continue };
             for pair in result.trades.windows(2) {
                 match side {
                     Side::Buy => prop_assert!(pair[0].price <= pair[1].price),
@@ -217,11 +237,16 @@ proptest! {
         let mut owners: HashMap<u64, Option<u64>> = HashMap::new();
         for op in ops {
             let (result, id, owner) = match op {
-                Op::Limit(order, tif) => (book.submit_with(order, tif), order.id, order.owner),
-                Op::Market(order) => (book.submit_market(order), order.id, order.owner),
+                Op::Limit(order, tif) => (book.submit_with(order, tif).ok(), order.id, order.owner),
+                Op::Market(order) => (book.submit_market(order).ok(), order.id, order.owner),
+                // An amended order keeps its owner.
+                Op::Amend(id, price, qty) => match book.order(id).map(|order| order.owner) {
+                    Some(owner) => (book.amend(id, price, qty).ok(), id, owner),
+                    None => continue,
+                },
                 Op::Cancel(_) | Op::Reduce(..) => continue,
             };
-            let Ok(result) = result else { continue };
+            let Some(result) = result else { continue };
             owners.insert(id, owner);
             for trade in &result.trades {
                 let maker = owners[&trade.maker_id];

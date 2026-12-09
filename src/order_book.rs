@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::error::{ReduceError, SubmitError};
+use crate::error::{AmendError, ReduceError, SubmitError};
 use crate::index::{key, Levels};
 use crate::limit_level::{LimitLevel, Queues};
 use crate::{
@@ -464,6 +464,96 @@ impl OrderBook {
             .expect("a resting order has a level");
         *total -= u128::from(order.qty.inner() - new_qty.inner());
         Ok(queues.reduce(level, slot, new_qty))
+    }
+
+    /// Changes the price and open quantity of a resting order in one step.
+    ///
+    /// - At the same price, with the same or a lower quantity, the order
+    ///   changes in place and keeps its place in the queue, as with
+    ///   [`reduce`](Self::reduce).
+    /// - With a new price or a higher quantity, the order leaves its queue and
+    ///   enters the book again as a good-till-cancel order. It trades at once
+    ///   if it can, like a new order, and self-trade prevention applies.
+    ///   Whatever is left rests at the back of the queue at its price.
+    ///
+    /// The order keeps its id, side, timestamp and owner. `qty` is the new open
+    /// quantity. The book does not keep an order's time in force, so a
+    /// post-only order that is amended to a crossing price trades.
+    ///
+    /// Returns what happened, as a submit does: the trades, the part that
+    /// rests (in place or again) and the part that was cancelled add up to
+    /// `qty`.
+    ///
+    /// # Errors
+    ///
+    /// [`AmendError`] if no order with this id is resting, or `qty` or `price`
+    /// is zero. The book does not change.
+    ///
+    /// ```
+    /// use high_performance_matching_engine::{Order, OrderBook, Side};
+    ///
+    /// fn order(id: u64, side: Side, price: &str, qty: &str) -> Order {
+    ///     Order {
+    ///         id,
+    ///         side,
+    ///         price: price.parse().unwrap(),
+    ///         qty: qty.parse().unwrap(),
+    ///         timestamp: 0,
+    ///         owner: None,
+    ///     }
+    /// }
+    ///
+    /// let mut book = OrderBook::new();
+    /// book.submit(order(1, Side::Sell, "100", "5")).unwrap();
+    /// book.submit(order(2, Side::Sell, "100", "5")).unwrap();
+    ///
+    /// // Less at the same price: order 1 keeps its place at the front.
+    /// book.amend(1, "100".parse().unwrap(), "3".parse().unwrap()).unwrap();
+    /// let buy = book.submit(order(3, Side::Buy, "100", "1")).unwrap();
+    /// assert_eq!(buy.trades[0].maker_id, 1);
+    ///
+    /// // More at the same price: order 1 goes behind order 2.
+    /// book.amend(1, "100".parse().unwrap(), "8".parse().unwrap()).unwrap();
+    /// let buy = book.submit(order(4, Side::Buy, "100", "1")).unwrap();
+    /// assert_eq!(buy.trades[0].maker_id, 2);
+    ///
+    /// // A price that crosses: order 1 sells 2 to the bid at 99 at once, and
+    /// // the other 6 rest at 99.
+    /// book.submit(order(5, Side::Buy, "99", "2")).unwrap();
+    /// let result = book.amend(1, "99".parse().unwrap(), "8".parse().unwrap()).unwrap();
+    /// assert_eq!(result.trades[0].maker_id, 5);
+    /// assert_eq!(result.resting.unwrap().qty, "6".parse().unwrap());
+    /// assert_eq!(book.best_ask().unwrap().price, "99".parse().unwrap());
+    /// ```
+    pub fn amend(&mut self, id: u64, price: Price, qty: Qty) -> Result<MatchResult, AmendError> {
+        let &slot = self.orders.get(&id).ok_or(AmendError::UnknownOrder(id))?;
+        if qty.inner() == 0 {
+            return Err(AmendError::ZeroQuantity);
+        }
+        if price.inner() == 0 {
+            return Err(AmendError::ZeroPrice);
+        }
+        let order = *self.queues.get(slot);
+        if price == order.price && qty <= order.qty {
+            let resting = if qty < order.qty {
+                self.reduce(id, qty)
+                    .expect("a smaller quantity is a valid reduce")
+            } else {
+                order
+            };
+            return Ok(MatchResult {
+                resting: Some(resting),
+                ..MatchResult::default()
+            });
+        }
+        self.cancel(id);
+        Ok(self
+            .submit(Order {
+                price,
+                qty,
+                ..order
+            })
+            .expect("the id is free and the price and quantity are not zero"))
     }
 
     /// The resting order with this id, with its open quantity, or `None`.
@@ -1528,5 +1618,155 @@ mod tests {
             assert_eq!(result.cancelled, Qty::new(0));
             assert_eq!(cancelled_makers(&result), []);
         }
+    }
+
+    /// Sells at 100: order 1, then order 2, 5 each.
+    fn two_sells() -> OrderBook {
+        let mut book = OrderBook::new();
+        book.submit_ok(make_order(1, Side::Sell, 100, 5, 1));
+        book.submit_ok(make_order(2, Side::Sell, 100, 5, 2));
+        book
+    }
+
+    /// The order that a buy of 1 at 100 with this id takes from.
+    fn first_in_queue(book: &mut OrderBook, id: u64) -> u64 {
+        book.submit_ok(make_order(id, Side::Buy, 100, 1, id)).trades[0].maker_id
+    }
+
+    #[test]
+    fn amend_to_a_lower_quantity_keeps_the_place() {
+        let mut book = two_sells();
+        let result = book.amend(1, Price::new(100), Qty::new(3)).unwrap();
+
+        assert_eq!(result.trades, []);
+        assert_eq!(result.resting.map(|o| (o.id, o.qty.inner())), Some((1, 3)));
+        assert_eq!(result.cancelled, Qty::new(0));
+        assert_eq!(book.side_qty(Side::Sell), 8);
+        assert_eq!(first_in_queue(&mut book, 3), 1);
+    }
+
+    #[test]
+    fn amend_to_the_same_price_and_quantity_changes_nothing() {
+        let mut book = two_sells();
+        let before = snapshot(&book);
+        let result = book.amend(1, Price::new(100), Qty::new(5)).unwrap();
+
+        assert_eq!(result.resting, Some(make_order(1, Side::Sell, 100, 5, 1)));
+        assert_eq!(snapshot(&book), before);
+        assert_eq!(first_in_queue(&mut book, 3), 1);
+    }
+
+    #[test]
+    fn amend_to_a_higher_quantity_goes_to_the_back() {
+        let mut book = two_sells();
+        let result = book.amend(1, Price::new(100), Qty::new(8)).unwrap();
+
+        assert_eq!(result.trades, []);
+        assert_eq!(result.resting.map(|o| o.qty.inner()), Some(8));
+        assert_eq!(book.side_qty(Side::Sell), 13);
+        assert_eq!(book.len(), 2);
+        assert_eq!(first_in_queue(&mut book, 3), 2);
+    }
+
+    #[test]
+    fn amend_to_a_new_price_goes_to_the_back_there() {
+        let mut book = two_sells();
+        book.submit_ok(make_order(3, Side::Sell, 101, 5, 3));
+        let result = book.amend(1, Price::new(101), Qty::new(5)).unwrap();
+
+        assert_eq!(result.trades, []);
+        assert_eq!(result.resting.map(|o| o.price.inner()), Some(101));
+        let levels: Vec<(u64, usize)> = book
+            .depth(Side::Sell, 9)
+            .iter()
+            .map(|l| (l.price.inner(), l.orders))
+            .collect();
+        assert_eq!(levels, [(100, 1), (101, 2)]);
+        // Order 2 is alone at 100; at 101, order 3 is ahead of order 1.
+        let sweep = book.submit_ok(make_order(4, Side::Buy, 101, 15, 4));
+        assert_eq!(fills(&sweep), [(2, 5), (3, 5), (1, 5)]);
+    }
+
+    #[test]
+    fn amend_that_crosses_trades_at_once_and_rests_the_rest() {
+        let mut book = OrderBook::new();
+        book.submit_ok(make_order(1, Side::Sell, 100, 5, 77));
+        book.submit_ok(make_order(2, Side::Buy, 98, 4, 2));
+        book.submit_ok(make_order(3, Side::Buy, 97, 2, 3));
+        let result = book.amend(1, Price::new(97), Qty::new(8)).unwrap();
+
+        let trades: Vec<_> = result
+            .trades
+            .iter()
+            .map(|t| {
+                (
+                    t.maker_id,
+                    t.price.inner(),
+                    t.qty.inner(),
+                    t.taker_id,
+                    t.taker_side,
+                    t.timestamp,
+                )
+            })
+            .collect();
+        assert_eq!(
+            trades,
+            [(2, 98, 4, 1, Side::Sell, 77), (3, 97, 2, 1, Side::Sell, 77)]
+        );
+        assert_eq!(result.resting, Some(make_order(1, Side::Sell, 97, 2, 77)));
+        assert_eq!(book.best_bid(), None);
+        assert_eq!(book.order(1), result.resting.as_ref());
+    }
+
+    #[test]
+    fn amend_keeps_the_id_side_timestamp_and_owner() {
+        let mut book = OrderBook::new();
+        let order = Order {
+            owner: Some(A),
+            ..make_order(1, Side::Buy, 100, 5, 77)
+        };
+        book.submit_ok(order);
+        for (price, qty) in [(100, 4), (100, 9), (95, 9)] {
+            let expected = Order {
+                price: Price::new(price),
+                qty: Qty::new(qty),
+                ..order
+            };
+            let result = book.amend(1, Price::new(price), Qty::new(qty)).unwrap();
+            assert_eq!(result.resting, Some(expected));
+            assert_eq!(book.order(1), Some(&expected));
+        }
+    }
+
+    #[test]
+    fn amend_that_crosses_follows_the_self_trade_rule() {
+        let mut book = OrderBook::new();
+        book.submit_ok(owned(1, Side::Sell, 100, 5, A));
+        book.submit_ok(owned(2, Side::Buy, 98, 3, A));
+        let result = book.amend(2, Price::new(100), Qty::new(3)).unwrap();
+
+        assert_eq!(result.trades, []);
+        assert_eq!(result.cancelled, Qty::new(3));
+        assert_eq!(result.self_trade_cancelled, Qty::new(3));
+        assert_eq!(book.order(2), None);
+        assert_eq!(book.order(1).map(|o| o.qty.inner()), Some(5));
+    }
+
+    #[test]
+    fn amend_errors_leave_the_book_unchanged() {
+        let mut book = two_sells();
+        // Fills order 1.
+        book.submit_ok(make_order(3, Side::Buy, 100, 5, 3));
+        let before = snapshot(&book);
+        let (p, q) = (Price::new, Qty::new);
+
+        assert_eq!(
+            book.amend(1, p(100), q(1)),
+            Err(AmendError::UnknownOrder(1))
+        );
+        assert_eq!(book.amend(9, p(0), q(0)), Err(AmendError::UnknownOrder(9)));
+        assert_eq!(book.amend(2, p(0), q(0)), Err(AmendError::ZeroQuantity));
+        assert_eq!(book.amend(2, p(0), q(1)), Err(AmendError::ZeroPrice));
+        assert_eq!(snapshot(&book), before);
     }
 }

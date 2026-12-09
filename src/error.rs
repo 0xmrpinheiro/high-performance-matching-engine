@@ -103,3 +103,41 @@ impl fmt::Display for ReduceError {
 }
 
 impl Error for ReduceError {}
+
+/// Why [`OrderBook::amend`](crate::OrderBook::amend) refused a change.
+///
+/// After an error the book is exactly as it was. If a request breaks more than
+/// one rule, the error is the first one in this list.
+///
+/// ```
+/// use high_performance_matching_engine::{AmendError, OrderBook, Price, Qty};
+///
+/// let mut book = OrderBook::new();
+/// let err = book.amend(42, Price::new(1), Qty::new(1)).unwrap_err();
+/// assert_eq!(err, AmendError::UnknownOrder(42));
+/// assert_eq!(err.to_string(), "no order with id 42 is resting");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AmendError {
+    /// No order with this id is resting in the book. It may have been filled
+    /// or cancelled.
+    UnknownOrder(u64),
+    /// The new quantity is zero. Use [`OrderBook::cancel`](crate::OrderBook::cancel)
+    /// to remove an order.
+    ZeroQuantity,
+    /// The new price is zero.
+    ZeroPrice,
+}
+
+impl fmt::Display for AmendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            AmendError::UnknownOrder(id) => write!(f, "no order with id {id} is resting"),
+            AmendError::ZeroQuantity => f.write_str("new quantity is zero; cancel instead"),
+            AmendError::ZeroPrice => f.write_str("new price is zero"),
+        }
+    }
+}
+
+impl Error for AmendError {}

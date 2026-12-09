@@ -3,12 +3,12 @@
 //! The reference keeps every resting order in one unsorted list with an arrival
 //! number and scans all of it for each fill, so it shares no data structure
 //! with the real book. Random flows mix every order type with cancels, reduces,
-//! duplicate ids, invalid orders and orders from a few owners, under each
-//! self-trade prevention rule. After every step the test compares the outcome
+//! amends, duplicate ids, invalid orders and orders from a few owners, under
+//! each self-trade prevention rule. After every step the test compares the outcome
 //! and the whole visible state of both books.
 
 use high_performance_matching_engine::{
-    Level, MarketOrder, MatchResult, Order, OrderBook, Price, Qty, ReduceError,
+    AmendError, Level, MarketOrder, MatchResult, Order, OrderBook, Price, Qty, ReduceError,
     SelfTradePrevention, Side, SubmitError, TimeInForce,
 };
 use proptest::prelude::*;
@@ -47,6 +47,8 @@ enum Op {
     },
     Cancel(u64),
     Reduce(u64, u64),
+    /// (id, price, qty)
+    Amend(u64, u64, u64),
 }
 
 #[derive(Debug, PartialEq)]
@@ -54,6 +56,7 @@ enum Outcome {
     Submitted(Result<Accepted, SubmitError>),
     Cancelled(Option<Rest>),
     Reduced(Result<Rest, ReduceError>),
+    Amended(Result<Accepted, AmendError>),
 }
 
 #[derive(Clone)]
@@ -284,6 +287,32 @@ impl ReferenceBook {
         Ok(self.resting[i].order)
     }
 
+    /// The same price and no more quantity: change in place. Otherwise:
+    /// remove the order and submit it again, good-till-cancel, with the same
+    /// id, side, timestamp and owner.
+    fn amend(&mut self, id: u64, price: u64, qty: u64) -> Result<Accepted, AmendError> {
+        let i = self.position(id).ok_or(AmendError::UnknownOrder(id))?;
+        if qty == 0 {
+            return Err(AmendError::ZeroQuantity);
+        }
+        if price == 0 {
+            return Err(AmendError::ZeroPrice);
+        }
+        let (_, side, old_price, open, timestamp, owner) = self.resting[i].order;
+        if price == old_price && qty <= open {
+            self.resting[i].order.3 = qty;
+            return Ok(Accepted {
+                resting: Some(self.resting[i].order),
+                ..Accepted::default()
+            });
+        }
+        self.resting.swap_remove(i);
+        let kind = Kind::Limit(TimeInForce::GoodTillCancel);
+        Ok(self
+            .submit(id, side, kind, price, qty, timestamp, owner)
+            .expect("the id is free and the price and quantity are not zero"))
+    }
+
     fn apply(&mut self, op: Op) -> Outcome {
         match op {
             Op::Submit {
@@ -297,6 +326,7 @@ impl ReferenceBook {
             } => Outcome::Submitted(self.submit(id, side, kind, price, qty, timestamp, owner)),
             Op::Cancel(id) => Outcome::Cancelled(self.cancel(id)),
             Op::Reduce(id, qty) => Outcome::Reduced(self.reduce(id, qty)),
+            Op::Amend(id, price, qty) => Outcome::Amended(self.amend(id, price, qty)),
         }
     }
 
@@ -404,6 +434,10 @@ fn apply(book: &mut OrderBook, op: Op) -> Outcome {
                 .map(rest_of)
                 .map_err(|e| *e),
         ),
+        Op::Amend(id, price, qty) => Outcome::Amended(
+            book.amend(id, Price::new(price), Qty::new(qty))
+                .map(accepted),
+        ),
     }
 }
 
@@ -436,7 +470,7 @@ fn step(book: &mut OrderBook, reference: &mut ReferenceBook, op: Op) -> Result<(
     prop_assert_eq!(book.is_empty(), reference.resting.is_empty());
 
     let id = match op {
-        Op::Submit { id, .. } | Op::Cancel(id) | Op::Reduce(id, _) => id,
+        Op::Submit { id, .. } | Op::Cancel(id) | Op::Reduce(id, _) | Op::Amend(id, _, _) => id,
     };
     let expected_order = reference.position(id).map(|i| reference.resting[i].order);
     prop_assert_eq!(book.order(id).map(rest_of), expected_order);
@@ -444,7 +478,7 @@ fn step(book: &mut OrderBook, reference: &mut ReferenceBook, op: Op) -> Result<(
 }
 
 /// One random step: (action, is_buy, price, qty, time in force, pick,
-/// timestamp, zero price, owner).
+/// timestamp, zero price, owner). Actions 100 and up amend.
 type Step = (u8, bool, u64, u64, u8, u64, u64, bool, Option<u64>);
 
 /// Timestamps are random on purpose: priority is arrival order, so they must
@@ -455,7 +489,7 @@ fn flow(
 ) -> impl Strategy<Value = Vec<Step>> {
     prop::collection::vec(
         (
-            0..100u8,
+            0..110u8,
             any::<bool>(),
             prices,
             quantities,
@@ -499,6 +533,16 @@ fn check(
         let op = match (action, earlier) {
             (70..=84, Some(id)) => Op::Cancel(id),
             (85..=94, Some(id)) => Op::Reduce(id, qty),
+            // Half the amends keep the price, so some change in place.
+            (100..=109, Some(id)) => {
+                let resting = reference.position(id).map(|i| reference.resting[i].order.2);
+                let price = match resting {
+                    Some(same) if action < 105 => same,
+                    _ if zero_price => 0,
+                    _ => price,
+                };
+                Op::Amend(id, price, qty)
+            }
             (95..=99, Some(id)) => Op::Submit {
                 id,
                 side,

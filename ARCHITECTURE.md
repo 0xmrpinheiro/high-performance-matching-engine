@@ -10,7 +10,7 @@ the files it describes.
 | `src/lib.rs` | Crate docs, public re-exports, `#![forbid(unsafe_code)]` |
 | `src/order_book.rs` | `OrderBook`: submit, match, cancel, reduce, read methods |
 | `src/index.rs` | `Levels`: the price levels of one side, in a `BTreeMap` |
-| `src/limit_level.rs` | `LimitLevel`: the queue of orders at one price |
+| `src/limit_level.rs` | `LimitLevel` and `Queues`: the queue of orders at each price |
 | `src/order.rs` | `Order`, `MarketOrder`, `TimeInForce` |
 | `src/match_result.rs`, `src/trade.rs` | What a submit returns |
 | `src/error.rs` | `SubmitError`, `ReduceError` |
@@ -26,16 +26,21 @@ An `OrderBook` (`src/order_book.rs`) has these parts:
   `BTreeMap` from a sort key to a `LimitLevel`. The key is the price for asks
   and the bitwise complement of the price for bids, so on both sides the first
   entry is the best price. One type serves both sides.
-- `orders`: a `HashMap` from order id to the side and price of every resting
-  order. It finds an order's level without a search, and it rejects duplicate
-  ids.
+- `queues`: one slab of slots, one per resting order (`src/limit_level.rs`).
+  The orders at one price form a doubly linked list through their slots,
+  oldest first. The links are slot numbers, not pointers, so they need no
+  `unsafe` code. A slot freed by a removed order holds the next order that
+  rests, so the slab grows only to the most orders that rested at one time.
+  Like the id map, it does not shrink.
+- `orders`: a `HashMap` from order id to the slot of every resting order. It
+  finds an order without a search, and it rejects duplicate ids.
 - `bid_qty` and `ask_qty`: the open quantity of each side, kept up to date on
   every change, so `side_qty` does not walk the book. They are `u128`, so they
   cannot overflow.
 - `next_trade_id`: trade ids count up from 1.
 
-A `LimitLevel` (`src/limit_level.rs`) is a `VecDeque<Order>` in arrival order,
-plus its total open quantity as a `u128`.
+A `LimitLevel` (`src/limit_level.rs`) holds the first and last slot of its
+list, the number of orders, and their total open quantity as a `u128`.
 
 Prices and quantities (`src/price.rs`, `src/qty.rs`) are `u64` counts of
 `1 / 10^8`. Text parses exactly; floats convert only when the result is
@@ -69,10 +74,11 @@ The parts always add up: traded + resting + cancelled = submitted
 ## Cancel, reduce and lookup
 
 `cancel`, `reduce` and `order` (`src/order_book.rs`) look the id up in
-`orders`, go to that level, and scan its queue for the id. `cancel` removes
-the order and, if the level is now empty, the level. `reduce` only lowers the
-quantity, in place, so the order keeps its place in the queue; raising it
-would be unfair to the orders behind it, so it is an error.
+`orders` to get the order's slot, so none of them scans a queue. `order`
+reads the slot. `cancel` links the order's neighbours to each other, updates
+its level (found by price) and removes the level if it is now empty. `reduce`
+only lowers the quantity, in place, so the order keeps its place in the queue;
+raising it would be unfair to the orders behind it, so it is an error.
 
 ## Cost of each operation
 
@@ -83,7 +89,8 @@ L is the number of levels on a side, k the number of orders at one price.
 | `submit` that rests without trading | O(log L) plus one hash insert |
 | `submit` that trades | O(log L) per level it empties, O(1) per fill |
 | fill-or-kill check | O(levels walked) before matching |
-| `cancel`, `reduce`, `order` | O(log L + k) |
+| `cancel`, `reduce` | O(log L) |
+| `order` | O(1) |
 | `best_bid`, `best_ask` | O(log L) |
 | `depth(side, n)` | O(log L + n) |
 | `level_count`, `side_qty`, `len` | O(1) |
@@ -121,6 +128,8 @@ standard collections (`tests/integration_tests.rs` checks this).
   conserved across trades, cancels and reduces.
 - `tests/alloc_sweep.rs`: one order that sweeps 1,000 levels makes fewer than
   20 heap allocations.
+- `tests/queue_depth.rs`: `cancel`, `reduce` and `order` take as long on the
+  last order of a 20,000-order queue as on the last of 2.
 - Unit tests next to the code, and runnable examples in the API docs and the
   README.
 

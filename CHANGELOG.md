@@ -5,6 +5,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Changed
+
+- `cancel`, `reduce` and `order` no longer scan the queue at the order's price.
+  Each resting order sits in a slot of one slab, the orders at a price are a
+  linked list through their slots, and the id map holds each order's slot.
+  `order` now takes constant time, and `cancel` and `reduce` O(log L) for L
+  levels on a side; before, all three also grew with the number of orders at
+  the price. The crate still has no `unsafe` code, and a new test checks that
+  queue length does not change their speed.
+- The benchmark also runs cancels and the mixed flow with 500 orders at each
+  of 20 prices, and its table has an "Orders per level" column.
+
 ## 0.1.1 - 2026-12-05
 
 The first release on crates.io. The library code is the same as in 0.1.0.

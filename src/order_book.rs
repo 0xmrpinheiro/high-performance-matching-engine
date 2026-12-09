@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crate::error::{ReduceError, SubmitError};
 use crate::index::{key, Levels};
-use crate::limit_level::LimitLevel;
+use crate::limit_level::{LimitLevel, Queues};
 use crate::{MarketOrder, MatchResult, Order, Price, Qty, Side, TimeInForce, Trade};
 
 /// A limit order book for one instrument.
@@ -42,8 +42,10 @@ use crate::{MarketOrder, MatchResult, Order, Price, Qty, Side, TimeInForce, Trad
 pub struct OrderBook {
     bids: Levels,
     asks: Levels,
-    /// Side and price of every resting order, by id.
-    orders: HashMap<u64, (Side, Price)>,
+    /// The queues of all levels: one slot per resting order.
+    queues: Queues,
+    /// Slot in `queues` of every resting order, by id.
+    orders: HashMap<u64, usize>,
     bid_qty: u128,
     ask_qty: u128,
     next_trade_id: u64,
@@ -85,7 +87,7 @@ impl Level {
         Self {
             price: level.price,
             total_qty: level.total_qty,
-            orders: level.orders.len(),
+            orders: level.len,
         }
     }
 }
@@ -303,8 +305,8 @@ impl OrderBook {
     /// Removes a resting order and returns it with its open quantity, or `None`
     /// if no order with this id is resting (it may have been filled).
     ///
-    /// Finding the order scans the queue at its price, so the time grows with
-    /// the number of orders at that price.
+    /// The book finds the order through its id, without scanning the queue at
+    /// its price, so the time does not grow with the number of orders there.
     ///
     /// ```
     /// use high_performance_matching_engine::{Order, OrderBook, Side};
@@ -323,13 +325,12 @@ impl OrderBook {
     /// assert!(book.is_empty());
     /// ```
     pub fn cancel(&mut self, id: u64) -> Option<Order> {
-        let (side, price) = self.orders.remove(&id)?;
+        let slot = self.orders.remove(&id)?;
+        let &Order { side, price, .. } = self.queues.get(slot);
         let key = key(side, price);
-        let (levels, total) = self.side_mut(side);
+        let (levels, total, queues) = self.side_mut(side);
         let level = levels.get_mut(key).expect("a resting order has a level");
-        let order = level
-            .remove_order(id)
-            .expect("a resting order is in its level");
+        let order = queues.remove(level, slot);
         if level.is_empty() {
             levels.remove(key);
         }
@@ -340,7 +341,7 @@ impl OrderBook {
     /// Lowers the open quantity of a resting order to `new_qty`. The order
     /// keeps its place in the queue. Returns the order as it now rests.
     ///
-    /// Finding the order scans the queue at its price.
+    /// Like [`cancel`](Self::cancel), this does not scan the queue.
     ///
     /// # Errors
     ///
@@ -372,36 +373,28 @@ impl OrderBook {
     /// assert!(matches!(err, ReduceError::NotSmaller { .. }));
     /// ```
     pub fn reduce(&mut self, id: u64, new_qty: Qty) -> Result<Order, ReduceError> {
-        let &(side, price) = self.orders.get(&id).ok_or(ReduceError::UnknownOrder(id))?;
+        let &slot = self.orders.get(&id).ok_or(ReduceError::UnknownOrder(id))?;
         if new_qty.inner() == 0 {
             return Err(ReduceError::ZeroQuantity);
         }
-        let (levels, total) = self.side_mut(side);
-        let level = levels
-            .get_mut(key(side, price))
-            .expect("a resting order has a level");
-        let order = level
-            .orders
-            .iter_mut()
-            .find(|order| order.id == id)
-            .expect("a resting order is in its level");
+        let order = *self.queues.get(slot);
         if new_qty >= order.qty {
             return Err(ReduceError::NotSmaller {
                 open: order.qty,
                 requested: new_qty,
             });
         }
-        let removed = u128::from(order.qty.inner() - new_qty.inner());
-        order.qty = new_qty;
-        let reduced = *order;
-        level.total_qty -= removed;
-        *total -= removed;
-        Ok(reduced)
+        let (levels, total, queues) = self.side_mut(order.side);
+        let level = levels
+            .get_mut(key(order.side, order.price))
+            .expect("a resting order has a level");
+        *total -= u128::from(order.qty.inner() - new_qty.inner());
+        Ok(queues.reduce(level, slot, new_qty))
     }
 
     /// The resting order with this id, with its open quantity, or `None`.
     ///
-    /// Finding the order scans the queue at its price.
+    /// This takes constant time: it does not search the levels or the queue.
     ///
     /// ```
     /// # use high_performance_matching_engine::{Order, OrderBook, Side};
@@ -417,12 +410,8 @@ impl OrderBook {
     /// assert_eq!(book.order(2), None);
     /// ```
     pub fn order(&self, id: u64) -> Option<&Order> {
-        let &(side, price) = self.orders.get(&id)?;
-        self.side(side)
-            .get(key(side, price))?
-            .orders
-            .iter()
-            .find(|order| order.id == id)
+        let &slot = self.orders.get(&id)?;
+        Some(self.queues.get(slot))
     }
 
     /// The highest bid level, or `None` if there are no bids.
@@ -615,6 +604,7 @@ impl OrderBook {
         let Self {
             bids,
             asks,
+            queues,
             orders,
             bid_qty,
             ask_qty,
@@ -632,7 +622,7 @@ impl OrderBook {
                 break;
             }
             while remaining > 0 {
-                let Some(fill) = level.fill_front(remaining) else {
+                let Some(fill) = queues.fill_front(level, remaining) else {
                     break;
                 };
                 if fill.maker_remaining == 0 {
@@ -660,12 +650,11 @@ impl OrderBook {
     }
 
     fn rest(&mut self, order: Order) {
-        self.orders.insert(order.id, (order.side, order.price));
-        let (levels, total) = self.side_mut(order.side);
+        let (levels, total, queues) = self.side_mut(order.side);
         *total += u128::from(order.qty.inner());
-        levels
-            .get_or_insert(key(order.side, order.price), order.price)
-            .push_order(order);
+        let level = levels.get_or_insert(key(order.side, order.price), order.price);
+        let slot = queues.push_back(level, order);
+        self.orders.insert(order.id, slot);
     }
 
     fn side(&self, side: Side) -> &Levels {
@@ -675,10 +664,11 @@ impl OrderBook {
         }
     }
 
-    fn side_mut(&mut self, side: Side) -> (&mut Levels, &mut u128) {
+    /// The levels and total quantity of one side, and the queues.
+    fn side_mut(&mut self, side: Side) -> (&mut Levels, &mut u128, &mut Queues) {
         match side {
-            Side::Buy => (&mut self.bids, &mut self.bid_qty),
-            Side::Sell => (&mut self.asks, &mut self.ask_qty),
+            Side::Buy => (&mut self.bids, &mut self.bid_qty, &mut self.queues),
+            Side::Sell => (&mut self.asks, &mut self.ask_qty, &mut self.queues),
         }
     }
 }

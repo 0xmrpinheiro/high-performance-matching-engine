@@ -64,8 +64,8 @@ Remaining book quantity: 65
 Each side keeps its price levels in a `BTreeMap`, and each level keeps its
 orders in a first-in, first-out queue with a cached total. Matching is **not** a
 constant-time operation: one order may fill many resting orders across many
-levels. Cancel, reduce and lookup scan the queue at the order's price. The
-library has no `unsafe` code. [ARCHITECTURE.md](ARCHITECTURE.md) explains the
+levels. Cancel, reduce and lookup find an order through its id without
+scanning the queue at its price. The library has no `unsafe` code. [ARCHITECTURE.md](ARCHITECTURE.md) explains the
 design.
 
 ## Use it in your project
@@ -190,6 +190,7 @@ To suggest something else, [open an issue](https://github.com/0xmrpinheiro/high-
 - [`tests/model_tests.rs`](tests/model_tests.rs) — random flows of every order type, cancels and reduces, compared step by step with a simple reference book
 - [`tests/property_tests.rs`](tests/property_tests.rs) — no crossed book, trade price order, errors change nothing, and quantity conservation: `resting + 2 × traded + cancelled + reduced = submitted`
 - [`tests/alloc_sweep.rs`](tests/alloc_sweep.rs) — one sweep of 1,000 levels makes fewer than 20 heap allocations
+- [`tests/queue_depth.rs`](tests/queue_depth.rs) — cancel, reduce and lookup take as long at the back of a 20,000-order queue as in a queue of 2
 
 ## License
 

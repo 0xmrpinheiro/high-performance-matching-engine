@@ -202,6 +202,7 @@ To suggest something else, [open an issue](https://github.com/0xmrpinheiro/high-
 - [`tests/property_tests.rs`](tests/property_tests.rs) — no crossed book, trade price order, errors change nothing, no owner trades with itself, and quantity conservation: `resting + 2 × traded + cancelled + reduced = submitted`
 - [`tests/alloc_sweep.rs`](tests/alloc_sweep.rs) — one sweep of 1,000 levels makes fewer than 20 heap allocations
 - [`tests/queue_depth.rs`](tests/queue_depth.rs) — cancel, reduce and lookup take as long at the back of a 20,000-order queue as in a queue of 2
+- [`compare/`](compare/) — the benchmark's workloads on this crate and on orderbook-rs, with a check that both books end each one with the same levels
 
 ## License
 

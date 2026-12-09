@@ -1,0 +1,18 @@
+[package]
+name = "compare-order-books"
+version = "0.0.0"
+edition = "2021"
+# orderbook-rs 0.16 needs Rust 1.95. The main crate still supports 1.85.1.
+rust-version = "1.95"
+publish = false
+description = "Runs the benchmark workloads on this crate and on orderbook-rs"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+high-performance-matching-engine = { path = ".." }
+# Pinned, so recorded results name one version. Its default feature only adds
+# an async book manager, which the comparison does not use.
+orderbook-rs = { version = "=0.16.0", default-features = false }
+
+# A workspace of its own: building the main crate never builds this one.
+[workspace]

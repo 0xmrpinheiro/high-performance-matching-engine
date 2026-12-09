@@ -99,6 +99,30 @@ jobs:
           test -s expected.txt
           diff expected.txt actual.txt
 
+  # compare/ is a crate of its own: orderbook-rs needs Rust 1.95, so the jobs
+  # above, which also test Rust 1.85.1, never build it.
+  compare:
+    name: comparison with orderbook-rs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: compare
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - name: Check formatting
+        run: cargo +stable fmt -- --check
+      - name: Clippy
+        run: cargo +stable clippy --locked --all-targets -- -D warnings
+      # Before timing, the run checks that both books end every workload with
+      # the same levels.
+      - name: Run the comparison once, as a smoke test
+        run: cargo +stable run --release --locked -- --rounds 1 --samples 1
+
   audit:
     name: cargo audit
     runs-on: ubuntu-latest
@@ -111,11 +135,13 @@ jobs:
         run: cargo install cargo-audit --locked
       - name: Check Cargo.lock for known advisories
         run: cargo audit
+      - name: Check the comparison's Cargo.lock too
+        run: cargo audit --file compare/Cargo.lock
 
   all-checks-passed:
     name: all checks passed
     if: always()
-    needs: [lint, test, quickstart, audit]
+    needs: [lint, test, quickstart, compare, audit]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

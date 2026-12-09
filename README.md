@@ -182,8 +182,12 @@ the original skip list was slower than a `BTreeMap` on every workload measured.
 A sorted `Vec` was faster than the `BTreeMap` on mixed flow, but not by the margin
 the experiment's rule asks for, so the `BTreeMap` was kept.
 
-No other order book was measured, so these numbers do not show that this
-crate is faster than others.
+The same file compares the book with
+[orderbook-rs](https://crates.io/crates/orderbook-rs) 0.16.0 on the same
+workloads, on one thread: on that machine orderbook-rs took 10 to 35 times as
+long per operation. orderbook-rs is built for threads that share one book, a
+case not measured, and it does more for each order; BENCHMARKS.md lists the
+differences.
 
 ## Roadmap
 
@@ -202,6 +206,7 @@ To suggest something else, [open an issue](https://github.com/0xmrpinheiro/high-
 - [`tests/property_tests.rs`](tests/property_tests.rs) — no crossed book, trade price order, errors change nothing, no owner trades with itself, and quantity conservation: `resting + 2 × traded + cancelled + reduced = submitted`
 - [`tests/alloc_sweep.rs`](tests/alloc_sweep.rs) — one sweep of 1,000 levels makes fewer than 20 heap allocations
 - [`tests/queue_depth.rs`](tests/queue_depth.rs) — cancel, reduce and lookup take as long at the back of a 20,000-order queue as in a queue of 2
+- [`compare/`](compare/) — the benchmark's workloads on this crate and on orderbook-rs, with a check that both books end each one with the same levels
 
 ## License
 

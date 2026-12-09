@@ -180,8 +180,7 @@ crate is faster than others.
 
 Planned work is tracked as issues in the
 [v0.2.0 milestone](https://github.com/0xmrpinheiro/high-performance-matching-engine/milestone/1):
-optional self-trade prevention, an atomic amend,
-constant-time cancel within a level, and firmer benchmark numbers.
+optional self-trade prevention, an atomic amend, and firmer benchmark numbers.
 To suggest something else, [open an issue](https://github.com/0xmrpinheiro/high-performance-matching-engine/issues/new).
 
 ## Tests and source

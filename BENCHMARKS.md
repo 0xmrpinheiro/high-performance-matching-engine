@@ -1,9 +1,10 @@
 # Benchmarks
 
-Three sets of numbers: the shipped `OrderBook`, the change that stopped
-cancel, reduce and lookup from scanning a queue, and the experiment that chose
-how the book stores price levels. All numbers so far come from a shared, busy
-machine and are **provisional**.
+Four sets of numbers: the shipped `OrderBook`, the change that stopped
+cancel, reduce and lookup from scanning a queue, the same workloads on another
+order book crate, and the experiment that chose how the book stores price
+levels. All numbers so far come from a shared, busy machine and are
+**provisional**.
 
 ## The shipped order book
 
@@ -39,8 +40,8 @@ samples and prints the lowest and highest round median.
 
 These are times on one busy machine, not latency or throughput guarantees.
 They include the order-id index and the trade list, and the drop of each
-`MatchResult`. No other order book crate was measured, so they say nothing
-about how this crate compares with others.
+`MatchResult`. "Compared with orderbook-rs" below runs the same workloads on
+another order book crate.
 
 ## Cancel, reduce and lookup without a scan
 
@@ -102,6 +103,143 @@ cargo bench --locked --bench matching_bench
 git checkout cc3a1fa
 cargo bench --locked --bench matching_bench
 ```
+
+## Compared with orderbook-rs
+
+`compare/` runs the shipped benchmark's workloads on this crate's `OrderBook`
+and on [orderbook-rs](https://crates.io/crates/orderbook-rs) 0.16.0, on one
+thread.
+
+### Why orderbook-rs
+
+The comparison needed one maintained, open-source Rust order book with an API
+like this crate's. orderbook-rs is both:
+
+- It is maintained. Version 0.16.0 came out on 13 November 2026, and the crate
+  had about 143,000 downloads in December 2026. It is MIT-licensed, with its
+  source on GitHub.
+- Its API is close. It takes good-till-cancel limit orders that trade on
+  arrival and rest what is left, with price-time priority, and cancels by
+  order id. `add_limit_order_with_result` returns the fills to the caller, as
+  `submit` does.
+
+The other order book crates on crates.io have not had a release for years:
+`lobster` (last release October 2020), `orderbook` (November 2019) and
+`matching_engine` (October 2023).
+
+### Run it
+
+```bash
+cd compare
+cargo run --release --locked
+```
+
+It needs Rust 1.95 or later, because orderbook-rs does. The main crate still
+supports 1.85.1, so `compare/` is a crate of its own: it is not published, the
+main crate never builds it, and CI checks it in a job of its own. It includes
+`benches/workloads/mod.rs`, so both books get exactly the orders and cancels
+of the shipped benchmark. It takes the same `--rounds` and `--samples`
+options.
+
+Before timing, it checks that both books end every workload with the same
+levels: the same prices, the same open quantity at each and the same number
+of orders. It stops if they differ. Then, in each round, every workload takes
+21 samples on each book. The books take turns, sample by sample, and swap who
+goes first, so a change in the machine's load reaches both.
+
+### Result (provisional)
+
+- Machine: the Windows machine above, shared with other jobs: CPU use
+  averaged 77 % during these runs (88 %, 82 % and 36 % in the three runs; from 14 %
+  to 100 %).
+- Rust 1.100.1, the `release` profile. orderbook-rs 0.16.0 without its default
+  feature, which only adds an async book manager that the comparison does not
+  use.
+- Code: commit `fac1301`, run 3 times, 5 rounds of 21 samples each.
+
+Nanoseconds per unit: the lowest and highest of each book's 15 round medians,
+with their median in brackets. The last column divides orderbook-rs's round
+median by `OrderBook`'s in the same round.
+
+| Workload | Levels | Orders per level | Unit | OrderBook | orderbook-rs | orderbook-rs ÷ OrderBook |
+| --- | ---: | ---: | --- | ---: | ---: | ---: |
+| insert | 200 | 1 | order | 125–425 (193) | 2474–11666 (4762) | 19–27 (23) |
+| insert | 2000 | 1 | order | 167–2366 (286) | 2488–24919 (4870) | 11–21 (17) |
+| cancel | 200 | 4 | cancel | 69–946 (229) | 1196–12104 (2711) | 11–17 (12) |
+| cancel | 2000 | 4 | cancel | 111–1128 (353) | 1520–17054 (3960) | 10–15 (12) |
+| cancel | 20 | 500 | cancel | 64–576 (253) | 978–9533 (3092) | 10–17 (15) |
+| mixed | 200 | 4 | op | 108–525 (170) | 1389–11088 (2840) | 13–21 (18) |
+| mixed | 2000 | 4 | op | 143–860 (266) | 1878–17446 (4672) | 13–20 (17) |
+| mixed | 20000 | 4 | op | 264–2700 (580) | 3619–30895 (6767) | 11–14 (12) |
+| mixed | 20 | 500 | op | 90–569 (162) | 1393–9215 (3149) | 15–21 (19) |
+| sweep | 1000 | 1 | level | 74–548 (181) | 2550–13986 (4561) | 24–35 (27) |
+| sweep | 10000 | 1 | level | 110–548 (208) | 3261–12592 (4756) | 21–31 (23) |
+
+What this shows:
+
+- On every workload, orderbook-rs took 10 to 35 times as long as `OrderBook`
+  in the same round. The median ratio per workload was 12 to 27.
+- The gap is widest where price levels appear and disappear: sweeps (medians
+  27 and 23) and new levels (23 and 17). It is narrowest for cancels (12 to
+  15) and for the mixed flow at 20,000 levels (12), the workload on which
+  `OrderBook` is slowest.
+- The machine's load moved the times far more than the ratios. Round medians
+  of one workload on one book differed by up to 14 times, but each run gave
+  about the same ratios: insert at 200 levels gave 21–26, 20–27 and 19–23 in
+  the three runs. The books took turns, so the ratio is the number to read.
+- In the quietest run (CPU use averaged 36 %), `OrderBook` took 64 to 472 ns
+  per unit and orderbook-rs 978 to 5816 ns.
+
+### Differences in semantics
+
+- **Threads.** orderbook-rs is built for concurrent use. Its methods take
+  `&self`, so several threads can share one book, and it describes its price
+  levels as lock-free. This crate's book takes `&mut self`: one thread uses it
+  at a time. The workloads run on one thread, which is the case this crate is
+  built for. Several threads sharing one book were not measured; that case
+  could favour orderbook-rs.
+- **Prices and quantities.** orderbook-rs takes plain integers: `u128` prices
+  and `u64` quantities. This crate uses fixed-point `u64` values with 8
+  decimal places. The comparison gives both books the same integers.
+- **Order ids.** An orderbook-rs `Id` is a UUID, a ULID or a sequential `u64`.
+  The comparison uses sequential ids with the workloads' numbers.
+- **Time stamps.** orderbook-rs reads its clock, wall-clock milliseconds by
+  default, for every limit order. This crate never reads a clock: it copies
+  the caller's `timestamp` into the trades, and priority at a price is the
+  order of arrival. Both books end every workload with the same levels, as
+  they should if both fill resting orders by price and then by arrival.
+- **Results.** Both calls return the fills. `submit` returns a `MatchResult`.
+  `add_limit_order_with_result` returns the order and, when it traded, a
+  `TradeResult` that also carries fees and a sequence number. The times include
+  dropping these results.
+- **Self-trade prevention.** It is off by default in orderbook-rs. In this
+  crate it applies only to orders with an `owner`, and the workloads set none.
+- **More features.** orderbook-rs checks a kill switch on every order, and it
+  offers fees, risk limits, trade listeners, snapshots and more order types,
+  such as iceberg, reserve and good-till-date orders. The comparison uses none
+  of them.
+
+### Checks on the result
+
+A gap this large could come from the harness rather than from the books, so a
+scratch program, not kept in the repository, checked a few things first:
+
+- **The clock.** With a stub clock (orderbook-rs's `OrderBook::with_clock`
+  and `StubClock`) in place of the wall clock, orderbook-rs took about as long
+  per order.
+- **The result.** For orders that rest without trading, `add_limit_order`,
+  which returns no result, took about as long as
+  `add_limit_order_with_result`.
+- **A new book's first use.** Adding orders to a book that had already held
+  and cancelled the same orders took about as long as adding them to a new
+  book.
+- **Heap allocations.** Counted with a counting allocator, orderbook-rs made
+  about 8 heap allocations per new level, 3 to 4 per operation of the mixed
+  flow, 2 per swept level and 1 per cancel. This crate made 0.1 to 0.2 per
+  order or mixed-flow operation and none per cancel. Unlike the times, these
+  counts do not depend on the machine's load.
+
+None of them changed the picture.
 
 ## Storage decision: skip list, BTreeMap or sorted Vec?
 

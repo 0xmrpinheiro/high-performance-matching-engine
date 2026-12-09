@@ -21,6 +21,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   in the queue; a new price or a higher quantity moves it to the back of the
   queue at its price, and it trades at once if it crosses. It keeps its id,
   side, timestamp and owner. Errors (`AmendError`) leave the book unchanged.
+- `compare/` runs the benchmark's workloads on this crate's `OrderBook` and on
+  orderbook-rs 0.16.0, and checks that both books end each workload with the
+  same levels. `BENCHMARKS.md` explains the choice of orderbook-rs, lists how
+  the two books differ and records provisional results. It is a separate,
+  unpublished crate because orderbook-rs needs Rust 1.95. It shares the
+  workloads, which moved to `benches/workloads/mod.rs`; the benchmark's output
+  is unchanged.
 
 ### Changed
 

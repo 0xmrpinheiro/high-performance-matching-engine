@@ -182,8 +182,12 @@ the original skip list was slower than a `BTreeMap` on every workload measured.
 A sorted `Vec` was faster than the `BTreeMap` on mixed flow, but not by the margin
 the experiment's rule asks for, so the `BTreeMap` was kept.
 
-No other order book was measured, so these numbers do not show that this
-crate is faster than others.
+The same file compares the book with
+[orderbook-rs](https://crates.io/crates/orderbook-rs) 0.16.0 on the same
+workloads, on one thread: on that machine orderbook-rs took 10 to 35 times as
+long per operation. orderbook-rs is built for threads that share one book, a
+case not measured, and it does more for each order; BENCHMARKS.md lists the
+differences.
 
 ## Roadmap
 

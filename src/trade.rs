@@ -14,6 +14,7 @@ use crate::{Price, Qty, Side};
 ///     price: "100".parse().unwrap(),
 ///     qty: "3".parse().unwrap(),
 ///     timestamp: 0,
+///     owner: None,
 /// };
 /// book.submit(order).unwrap();
 /// order.id = 2;

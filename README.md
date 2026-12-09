@@ -161,10 +161,12 @@ cargo bench --locked --bench matching_bench
 
 The benchmark times new price levels, cancels, a mixed flow (65 % new orders,
 30 % cancels, 5 % orders that cross the spread) and full sweeps, through the
-public API. [BENCHMARKS.md](BENCHMARKS.md) describes each workload and has the
-numbers, which are provisional: they come from a busy, shared Windows machine.
-On that machine the mixed flow took about 130 to 240 nanoseconds per operation
-with 200 to 2,000 price levels.
+public API. Cancels and the mixed flow also run with 500 orders at each price.
+[BENCHMARKS.md](BENCHMARKS.md) describes each workload and has the numbers,
+which are provisional: they come from a busy, shared Windows machine. On that
+machine the mixed flow took a median of about 110 to 150 nanoseconds per
+operation with 200 to 2,000 price levels, and about 100 with 500 orders at each
+of 20 prices, half as long as when cancel scanned the queue.
 
 The same file records why the book keeps its price levels in a `BTreeMap`:
 the original skip list was slower than a `BTreeMap` on every workload measured.

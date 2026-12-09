@@ -64,8 +64,8 @@ Remaining book quantity: 65
 Each side keeps its price levels in a `BTreeMap`, and each level keeps its
 orders in a first-in, first-out queue with a cached total. Matching is **not** a
 constant-time operation: one order may fill many resting orders across many
-levels. Cancel, reduce and lookup scan the queue at the order's price. The
-library has no `unsafe` code. [ARCHITECTURE.md](ARCHITECTURE.md) explains the
+levels. Cancel, reduce and lookup find an order through its id without
+scanning the queue at its price. The library has no `unsafe` code. [ARCHITECTURE.md](ARCHITECTURE.md) explains the
 design.
 
 ## Use it in your project
@@ -161,10 +161,12 @@ cargo bench --locked --bench matching_bench
 
 The benchmark times new price levels, cancels, a mixed flow (65 % new orders,
 30 % cancels, 5 % orders that cross the spread) and full sweeps, through the
-public API. [BENCHMARKS.md](BENCHMARKS.md) describes each workload and has the
-numbers, which are provisional: they come from a busy, shared Windows machine.
-On that machine the mixed flow took about 130 to 240 nanoseconds per operation
-with 200 to 2,000 price levels.
+public API. Cancels and the mixed flow also run with 500 orders at each price.
+[BENCHMARKS.md](BENCHMARKS.md) describes each workload and has the numbers,
+which are provisional: they come from a busy, shared Windows machine. On that
+machine the mixed flow took a median of about 110 to 150 nanoseconds per
+operation with 200 to 2,000 price levels, and about 100 with 500 orders at each
+of 20 prices, half as long as when cancel scanned the queue.
 
 The same file records why the book keeps its price levels in a `BTreeMap`:
 the original skip list was slower than a `BTreeMap` on every workload measured.
@@ -178,8 +180,7 @@ crate is faster than others.
 
 Planned work is tracked as issues in the
 [v0.2.0 milestone](https://github.com/0xmrpinheiro/high-performance-matching-engine/milestone/1):
-optional self-trade prevention, an atomic amend,
-constant-time cancel within a level, and firmer benchmark numbers.
+optional self-trade prevention, an atomic amend, and firmer benchmark numbers.
 To suggest something else, [open an issue](https://github.com/0xmrpinheiro/high-performance-matching-engine/issues/new).
 
 ## Tests and source
@@ -190,6 +191,7 @@ To suggest something else, [open an issue](https://github.com/0xmrpinheiro/high-
 - [`tests/model_tests.rs`](tests/model_tests.rs) — random flows of every order type, cancels and reduces, compared step by step with a simple reference book
 - [`tests/property_tests.rs`](tests/property_tests.rs) — no crossed book, trade price order, errors change nothing, and quantity conservation: `resting + 2 × traded + cancelled + reduced = submitted`
 - [`tests/alloc_sweep.rs`](tests/alloc_sweep.rs) — one sweep of 1,000 levels makes fewer than 20 heap allocations
+- [`tests/queue_depth.rs`](tests/queue_depth.rs) — cancel, reduce and lookup take as long at the back of a 20,000-order queue as in a queue of 2
 
 ## License
 

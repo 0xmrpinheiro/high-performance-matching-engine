@@ -1,8 +1,9 @@
 # Benchmarks
 
-Two sets of numbers: the shipped `OrderBook`, and the experiment that chose how
-it stores price levels. All numbers so far come from a shared, busy machine
-and are **provisional**.
+Three sets of numbers: the shipped `OrderBook`, the change that stopped
+cancel, reduce and lookup from scanning a queue, and the experiment that chose
+how the book stores price levels. All numbers so far come from a shared, busy
+machine and are **provisional**.
 
 ## The shipped order book
 
@@ -16,28 +17,91 @@ It runs every workload (described under "Workloads" below) in 5 rounds of 21
 samples and prints the lowest and highest round median.
 
 - Machine: Windows 11 x86-64, AMD Ryzen 7 3800X (8 cores, 16 threads), shared
-  with other jobs: CPU use averaged 52 % during this run (from 44 % to 60 %).
-  Two other runs, at 95 % and 64 % average CPU use, had higher worst round
-  medians on most rows.
+  with other jobs: CPU use averaged 65 % during these runs (from 17 % to
+  100 %).
 - Rust 1.100.1, the default `bench` profile (optimized).
-- Code: commit `9e74e3d`.
+- Code: commit `cc3a1fa`, run 8 times (the "after" runs in the next
+  section). The table shows the lowest and highest of all 40 round medians.
 
-| Workload | Levels | Unit | OrderBook |
-| --- | ---: | --- | ---: |
-| insert | 200 | order | 217–456 |
-| insert | 2000 | order | 253–393 |
-| cancel | 200 | cancel | 98–210 |
-| cancel | 2000 | cancel | 160–268 |
-| mixed | 200 | op | 128–175 |
-| mixed | 2000 | op | 157–242 |
-| mixed | 20000 | op | 494–659 |
-| sweep | 1000 | level | 223–285 |
-| sweep | 10000 | level | 264–430 |
+| Workload | Levels | Orders per level | Unit | OrderBook |
+| --- | ---: | ---: | --- | ---: |
+| insert | 200 | 1 | order | 99–291 |
+| insert | 2000 | 1 | order | 141–480 |
+| cancel | 200 | 4 | cancel | 65–377 |
+| cancel | 2000 | 4 | cancel | 102–441 |
+| cancel | 20 | 500 | cancel | 59–287 |
+| mixed | 200 | 4 | op | 98–181 |
+| mixed | 2000 | 4 | op | 117–302 |
+| mixed | 20000 | 4 | op | 187–912 |
+| mixed | 20 | 500 | op | 83–238 |
+| sweep | 1000 | 1 | level | 67–244 |
+| sweep | 10000 | 1 | level | 90–337 |
 
 These are times on one busy machine, not latency or throughput guarantees.
 They include the order-id index and the trade list, and the drop of each
 `MatchResult`. No other order book crate was measured, so they say nothing
 about how this crate compares with others.
+
+## Cancel, reduce and lookup without a scan
+
+`cancel`, `reduce` and `order` used to find an order by scanning the queue at
+its price. Commit `cc3a1fa` keeps every resting order in a slot of one slab
+and links the orders at a price through their slots, so the book goes
+straight to the order (`ARCHITECTURE.md`, "Cancel, reduce and lookup"). Commit
+`50ab398` added two benchmark rows with deep queues, 500 orders at each of
+20 prices, to show what the scan cost.
+
+The two versions ran on the same machine in turns: the benchmark built at
+`50ab398` (the old book, with the new rows) and at `cc3a1fa`, before, after,
+before, after, 8 pairs in two sessions of 3 and 5 pairs. Each run is 5
+rounds of 21 samples. Other programs kept the machine busy: CPU use averaged
+65 % (from 17 % to 100 %), so these numbers are provisional too.
+
+Nanoseconds per unit: the lowest and highest of each version's 40 round
+medians, with their median in brackets. "Before ÷ after" divides the two
+medians. "After faster" counts the pairs in which the after run's middle round
+median was the lower one.
+
+| Workload | Levels | Orders per level | Unit | Before | After | Before ÷ after | After faster |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| insert | 200 | 1 | order | 140–870 (251) | 99–291 (148) | 1.69 | 8 of 8 |
+| insert | 2000 | 1 | order | 182–1094 (311) | 141–480 (213) | 1.46 | 8 of 8 |
+| cancel | 200 | 4 | cancel | 85–270 (115) | 65–377 (98) | 1.17 | 5 of 8 |
+| cancel | 2000 | 4 | cancel | 122–406 (167) | 102–441 (142) | 1.17 | 5 of 8 |
+| cancel | 20 | 500 | cancel | 150–585 (185) | 59–287 (92) | 2.02 | 8 of 8 |
+| mixed | 200 | 4 | op | 118–251 (151) | 98–181 (112) | 1.35 | 7 of 8 |
+| mixed | 2000 | 4 | op | 141–448 (193) | 117–302 (154) | 1.25 | 6 of 8 |
+| mixed | 20000 | 4 | op | 281–1563 (638) | 187–912 (383) | 1.67 | 7 of 8 |
+| mixed | 20 | 500 | op | 144–492 (199) | 83–238 (99) | 2.01 | 8 of 8 |
+| sweep | 1000 | 1 | level | 97–718 (255) | 67–244 (106) | 2.41 | 8 of 8 |
+| sweep | 10000 | 1 | level | 119–1344 (317) | 90–337 (148) | 2.15 | 8 of 8 |
+
+What this shows:
+
+- With 500 orders at each price, cancels and the mixed flow took about half
+  as long (medians 185 to 92 ns per cancel, 199 to 99 ns per operation), and
+  the new version was faster in all 8 pairs.
+- With 4 orders at each price the scan was short and cheap. Cancels there
+  did not clearly change: the new version was faster in only 5 of 8 pairs.
+- New levels and sweeps got faster in all 8 pairs, although the change did
+  not aim at them: a new level no longer allocates a queue of its own, and an
+  emptied level no longer frees one.
+- The ranges overlap because the machine's load changed from run to run.
+  The two least busy pairs (runs that averaged 20 % to 38 % CPU use)
+  favoured the new version on every row. `tests/queue_depth.rs` checks the change in a way that does not
+  depend on load: the same operations on the last order of a 20,000-order
+  queue and of a 2-order queue take about as long, where they used to differ
+  200 to 600 times.
+
+To run the comparison again, build the benchmark at each commit and run the
+two in turns, several times each:
+
+```bash
+git checkout 50ab398
+cargo bench --locked --bench matching_bench
+git checkout cc3a1fa
+cargo bench --locked --bench matching_bench
+```
 
 ## Storage decision: skip list, BTreeMap or sorted Vec?
 
@@ -89,6 +153,10 @@ come from a fixed-seed generator, so each index gets the same orders.
   earlier order (a miss if that order was already filled), and 5 % orders that
   cross the spread and take about six resting orders. Time per operation.
 - **sweep**: N asks with one order each; one buy takes them all. Time per level.
+
+The shipped benchmark also runs cancel and mixed with 500 orders at each of
+20 prices (the rows with 500 under "Orders per level"). The storage
+experiment did not have those rows.
 
 Setup is not timed. Dropping the books is not timed. Dropping each
 `MatchResult` is.
